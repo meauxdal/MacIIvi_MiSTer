@@ -68,16 +68,12 @@ module emu
 		// UART token: 57600/115200 for MidiLink+PPP, plus MIDI (31250); the
 		// MIDI mode gates the user-port MIDI-in merge below.
 		"MacIIvi;UART57600:115200,MIDI;",
-		// Layout follows MacLC_MiSTer (computer-core OSD standard). Status
-		// bits are unchanged from the flat layout, so saved .CFG files apply.
-		// CD-ROM (SCSI ID 3): ISO/TOAST are raw 2048-byte images; CUE/BIN/CHD
-		// go through Main's translation layer.
-		"SC0,IMGVHDHDA,Pri. disk (ID 0);",
-		"SC1,IMGVHDHDA,Disk (ID 1);",
-		"SC4,ISOTO*CUEBINCHD,CD-ROM (ID 3);",
 		// One floppy, like the real IIvi. Keep index F1: the mount latches
 		// key on dio_menu==1.
 		"F1,DSKIMG,Floppy;",
+		"SC0,IMGVHDHDA,SCSI disk (ID 0);",
+		"SC1,IMGVHDHDA,SCSI disk (ID 1);",
+		"SC4,ISOTO*CUEBINCHD,CD-ROM (ID 3);",
 		"-;",
 		"O1,Model,Mac IIvi (16 MHz),Performa 600 (32 MHz);",
 		// menumask bit 4 = SDRAM module >=64MB. 36/48MB stay inside chip 0;
@@ -85,7 +81,6 @@ module emu
 		"H4O234,Memory,8 MB,20 MB;",
 		"h4O234,Memory,8 MB,20 MB,36 MB,48 MB;",
 		"-;",
-		"P1,Machine;",
 		"P2,Video;",
 		"P3,Audio;",
 		"P4,Advanced;",
@@ -93,12 +88,8 @@ module emu
 		"h0-,Changes pending;",
 		"R0,Apply and reset;",
 
-		"P1R5,Interrupt (NMI);",
-		"P1-;",
-		"P1R6,Clear PRAM and reset;",
-
 		// Aspect ratio and scale only steer the scaler, so they act at once.
-		"P2OA,Monitor,640x480 VGA,512x384 12in;",
+		"P2OA,Monitor,640x480 VGA,512x384 12-inch;",
 		"P2O78,Aspect ratio,Original,Full Screen,[ARC1],[ARC2];",
 		"P2OCD,Scale,Normal,V-Integer,Narrower HV-Integer,Wider HV-Integer;",
 
@@ -113,6 +104,8 @@ module emu
 		"h1P3-;",
 
 		"P4SC2,NVR,PRAM image;",
+		"P4R6,Clear PRAM and reset;",
+		"P4R5,Interrupt (NMI);",
 		"P4-;",
 		"P4OI,CD-ROM drive,Enabled,Disabled;",
 		"P4-;",
@@ -166,7 +159,8 @@ module emu
 
 	localparam [1:0] status_cpu = 2'b10; // TG68K CPU type: 2'b10 = 68030
 	reg       n_reset = 0;
-	reg       pram_force_reset = 1'b0;  // "Reset PRAM & Core" -> system reset pulse
+	reg       pram_force_reset = 1'b0;
+	reg       pram_mount_deferred = 1'b0;
 	wire      egret_reset_680x0_w;      // Egret HC05 holding 68k in reset (#3 probe)
 	// Mac LC always runs at C15M (~15.67 MHz) - use 16 MHz clock enables
 	always @(posedge clk_sys) begin
@@ -227,7 +221,7 @@ module emu
 	// Settings that wait for reset: model (1), memory (4:2), monitor (10),
 	// CD-ROM drive (18) and the Audio page (31:26, 24:22).
 	localparam [31:0] CFG_MASK = 32'hFDC4041E;
-	wire osd_pending = |((status ^ cfg) & CFG_MASK);
+	wire osd_pending = |((status ^ cfg) & CFG_MASK) | pram_mount_deferred;
 
 	// menumask: bit 0 = changes pending; bits 1-3 hide MT32-pi options that do
 	// not apply; bit 4 = module >=64MB gates the 8/20/36/48 vs 8/20 Memory
@@ -365,10 +359,13 @@ module emu
 	reg        pram_dirty;                      // PRAM changed since last save
 	reg        pram_rst_after;                  // pulse reset after the current save
 	reg        pram_load_pending, pram_flush_pending, pram_clr_pending;
-	reg        old_pack, old_osd, old_mnt2, old_rstpram;
+	reg        old_pack, old_osd, old_mnt2, old_rstpram, old_n_reset;
+	reg [24:0] osd_recent;
+	reg        pram_session_started;
 	reg        pram_ready;        // -> Egret: pram[] loaded (or no image / timed out)
 	reg [31:0] pram_rdy_cnt;      // ready backstop so a missing image never hangs boot
 	reg        pram_restart_after_load; // load landed after CPU release -> clean restart
+	reg        pram_copy_stale;   // old sector copy must finish but no longer owns the slot
 	reg [26:0] pram_ld_wd;        // load watchdog: re-kick a stalled SD read
 	reg  [1:0] pram_ld_try;       // retries before giving up (boot with defaults)
 
@@ -384,21 +381,29 @@ module emu
 	reg  [3:0] pst;
 	reg  [8:0] pcnt;
 	reg  [6:0] rst_hold;
+	wire       pram_mount_event = img_mounted[VD_PRAM] && !old_mnt2;
+	wire       pram_from_menu = pram_session_started && (OSD_STATUS || osd_recent != 0);
+	wire       pram_apply = pram_mount_deferred && old_n_reset && !n_reset;
 
 	always @(posedge clk_sys) begin
 		if (~pll_locked_s) begin
 			pst <= P_IDLE; pram_rd <= 0; pram_wr_req <= 0; pram_load_wr <= 0;
 			pram_ena <= 0; pram_dirty <= 0; pram_force_reset <= 0; pram_rst_after <= 0;
 			pram_load_pending <= 0; pram_flush_pending <= 0; pram_clr_pending <= 0;
+			pram_mount_deferred <= 0; osd_recent <= 0;
 			old_pack <= 0; old_osd <= 0; old_mnt2 <= 0; old_rstpram <= 0; rst_hold <= 0;
+			old_n_reset <= 0; pram_session_started <= 0;
 			pram_ready <= 0; pram_rdy_cnt <= 0;
 			pram_restart_after_load <= 0; pram_ld_wd <= 0; pram_ld_try <= 0;
+			pram_copy_stale <= 0;
 		end else begin
 			old_pack    <= pram_ack;
 			old_osd     <= OSD_STATUS;
 			old_mnt2    <= img_mounted[VD_PRAM];
 			old_rstpram <= status[6];
+			old_n_reset <= n_reset;
 			pram_load_wr <= 1'b0;                  // default low; pulsed in copy/clear
+			if (n_reset && pram_ready) pram_session_started <= 1;
 
 			// PRAM SD-read capture (only while HPS services our slot)
 			if (pram_ack && sd_buff_wr && sd_buff_addr < 8'd128) begin
@@ -409,13 +414,29 @@ module emu
 			// firmware PRAM writes mark the image dirty
 			if (pram_wr_stb) pram_dirty <= 1'b1;
 
-			// event latches
-			if (img_mounted[VD_PRAM] && !old_mnt2) begin
-				pram_ena <= (img_size != 0);
-				if (img_size != 0) pram_load_pending <= 1'b1;  // load runs -> P_LD_CPY sets pram_ready
-				else               pram_ready        <= 1'b1;  // no image: release the boot-copy now
+			// Main closes the menu before reporting the selected image.
+			if (OSD_STATUS)          osd_recent <= 25'd32_500_000;
+			else if (osd_recent != 0) osd_recent <= osd_recent - 1'b1;
+
+			if (pram_mount_event) begin
+				pram_ena <= 0;
+				pram_flush_pending <= 0;
+				pram_mount_deferred <= (img_size != 0) && pram_from_menu;
+				pram_load_pending <= (img_size != 0) && !pram_from_menu;
+				if (pst == P_LD_CPY) pram_copy_stale <= 1;
+				else if (img_size == 0 || pram_from_menu) pram_ready <= 1;
+			end else if (pram_mount_deferred && pram_clr_pending && pst == P_IDLE) begin
+				pram_mount_deferred <= 0;
+				pram_ena <= 1; // Clear applies to the selected image.
+			end else if (pram_apply) begin
+				// Hold Egret boot-copy and remember Apply even during an old copy.
+				pram_mount_deferred <= 0;
+				pram_ready <= 0;
+				pram_rdy_cnt <= 0;
+				pram_load_pending <= 1;
+			end else if (OSD_STATUS && !old_osd && pram_dirty && pram_ena) begin
+				pram_flush_pending <= 1;
 			end
-			if (OSD_STATUS && !old_osd && pram_dirty && pram_ena) pram_flush_pending <= 1'b1;
 			if (status[6] && !old_rstpram) pram_clr_pending <= 1'b1;
 
 			// PRAM-ready gate. The Egret's boot-copy seeds the 68k's working PRAM from
@@ -446,11 +467,18 @@ module emu
 				else rst_hold <= rst_hold - 1'b1;
 			end
 
-			case (pst)
+			// A replacement owns the host slot immediately. Drop old requests
+			// before they can write the replacement, but finish local copies.
+			if (pram_mount_event && pst != P_LD_CPY && pst != P_CLR && pst != P_RST) begin
+				pram_rd <= 0;
+				pram_wr_req <= 0;
+				pram_rst_after <= 0;
+				pst <= pram_rst_after ? P_RST : P_IDLE;
+			end else case (pst)
 			P_IDLE: begin
 				if (pram_clr_pending) begin
 					pram_clr_pending <= 0; pcnt <= 0; pst <= P_CLR;
-				end else if (pram_load_pending) begin
+				end else if (pram_load_pending && !pram_ack) begin
 					pram_load_pending <= 0; pram_rd <= 1'b1;
 					pram_ld_wd <= 0; pram_ld_try <= 0; pst <= P_LD_RD;
 				end else if (pram_flush_pending) begin
@@ -485,6 +513,7 @@ module emu
 					// so the machine comes up ON the loaded PRAM (automates the
 					// old manual mount-then-reset ritual).
 					pram_restart_after_load <= pram_ready;
+					pram_copy_stale <= 0;
 					pst <= P_LD_CPY;
 				end
 				else if (pram_ld_wd == PRAM_LD_WD_MAX) begin
@@ -496,9 +525,16 @@ module emu
 				pram_load_addr <= pcnt[7:0];
 				pram_load_data <= pram_buf[pcnt[7:0]];
 				if (pcnt == 9'd255) begin
-					pram_dirty <= 0; pram_ena <= 1; pram_ready <= 1'b1;
-					if (pram_restart_after_load) begin pram_restart_after_load <= 0; pst <= P_RST; end
-					else pst <= P_IDLE;
+					pst <= P_IDLE;
+					if (!pram_copy_stale && !pram_mount_event) begin
+						pram_dirty <= 0;
+						pram_ena <= 1;
+						pram_ready <= 1;
+						if (pram_restart_after_load) pst <= P_RST;
+					end else if (!pram_load_pending && !pram_apply &&
+					             (!pram_mount_event || img_size == 0 || pram_from_menu)) begin
+						pram_ready <= 1;
+					end
 				end
 				else pcnt <= pcnt + 1'b1;
 			end
@@ -520,14 +556,14 @@ module emu
 				else pst <= P_IDLE;
 			end
 
-			// ---- Reset PRAM & Core ----
+			// ---- Clear PRAM and reset ----
 			P_CLR: begin                                   // zero Egret pram[] + pram_buf
 				pram_load_wr   <= 1'b1;
 				pram_load_addr <= pcnt[7:0];
 				pram_load_data <= 8'h00;
 				pram_buf[pcnt[7:0]] <= 8'h00;
 				if (pcnt == 9'd255) begin
-					if (pram_ena) begin pram_rst_after <= 1; pst <= P_SV_WR; end
+					if (pram_ena && !pram_mount_event) begin pram_rst_after <= 1; pst <= P_SV_WR; end
 					else pst <= P_RST;
 				end else pcnt <= pcnt + 1'b1;
 			end
