@@ -70,7 +70,7 @@ module emu
 		"MacIIvi;UART57600:115200,MIDI;",
 		// One floppy, like the real IIvi. Keep index F1: the mount latches
 		// key on dio_menu==1.
-		"F1,DSKIMGIMADC4,Floppy;",
+		"F1,DSKIMGIMADC4MO*,Floppy;",
 		"SC0,IMGVHDHDA,SCSI disk (ID 0);",
 		"SC1,IMGVHDHDA,SCSI disk (ID 1);",
 		"SC4,ISOTO*CUEBINCHD,CD-ROM (ID 3);",
@@ -2244,6 +2244,7 @@ module emu
 		.insertDisk({1'b0, dsk_int_ins}),
 		.diskSides({1'b0, dsk_int_ds}),
 		.diskTags({1'b0, dsk_int_tags}),
+		.diskMoofBytes({23'd0, dsk_int_moof_bytes}),
 		.diskMFM({1'b0, dsk_int_mfm}),
 		.diskHD({1'b0, dsk_int_hd}),
 		.diskEject(diskEject),
@@ -2379,6 +2380,16 @@ module emu
 		.disk_format(dc42_disk_format), .data_bytes()
 	);
 
+	wire moof_sig, moof_valid, moof_ds, moof_hd;
+	moof_header floppy_moof_info (
+		.clk(clk_sys), .clear(dc42_header_word && dio_addr == 0),
+		.write_word(dc42_header_word && dio_addr < 24'd11),
+		.word_addr(dio_addr[7:0]), .word_data(ioctl_data),
+		.file_size({39'd0, dio_addr, 1'b0}), .signature(moof_sig),
+		.valid(moof_valid), .double_sided(moof_ds), .hd_mfm(moof_hd)
+	);
+	reg [22:0] dsk_int_moof_bytes = 0;
+
 	// Downloads retain the container so raw disk contents cannot imitate a header.
 	reg dsk_int_dc42 = 0, dsk_int_tags = 0;
 	// MiSTer Main encodes the MATCHED EXTENSION of a multi-extension F entry
@@ -2432,6 +2443,7 @@ module emu
 		// transfer begins; clearing the regs also means a wrong-sized file
 		// leaves the drive EMPTY instead of re-inserting stale geometry).
 		if(~old_down && dio_download && dio_menu == 6'd1) begin
+			dsk_int_moof_bytes <= 0;
 			dsk_int_ds  <= 0;
 			dsk_int_ss  <= 0;
 			dsk_int_mfm <= 0;
@@ -2444,16 +2456,18 @@ module emu
 			dsk_int_empty_cy <= dsk_int_empty_cy + 26'd1;
 		if(old_down && ~dio_download && dio_menu == 6'd1) begin
 			dsk_int_dc42 <= dc42_valid;
+			dsk_int_moof_bytes <= moof_valid ? {dio_addr[21:0], 1'b0} : 23'd0;
 			dsk_int_tags <= dc42_tags;
-			dsk_int_ds  <= (dio_addr == 409600) || (dc42_valid && dc42_disk_format == 8'd1);
-			dsk_int_ss  <= (dio_addr == 204800) || (dc42_valid && dc42_disk_format == 8'd0);
+			dsk_int_ds  <= (moof_valid && moof_ds) || (!moof_sig && ((dio_addr == 409600) || (dc42_valid && dc42_disk_format == 8'd1)));
+			dsk_int_ss  <= (moof_valid && !moof_ds) || (!moof_sig && ((dio_addr == 204800) || (dc42_valid && dc42_disk_format == 8'd0)));
 			// MFM (ISM path): 720K DD (368640 words) / 1.44MB HD (737280 words)
-			dsk_int_mfm <= (dio_addr == 368640) || (dio_addr == 737280) ||
-			               (dc42_valid && (dc42_disk_format == 8'd2 || dc42_disk_format == 8'd3));
-			dsk_int_hd  <= (dio_addr == 737280) || (dc42_valid && dc42_disk_format == 8'd3);
+			dsk_int_mfm <= (moof_valid && moof_hd) || (!moof_sig && ((dio_addr == 368640) || (dio_addr == 737280) ||
+			               (dc42_valid && (dc42_disk_format == 8'd2 || dc42_disk_format == 8'd3))));
+			dsk_int_hd  <= (moof_valid && moof_hd) || (!moof_sig && ((dio_addr == 737280) || (dc42_valid && dc42_disk_format == 8'd3)));
 		end
 
 		if(diskEject[0]) begin
+			dsk_int_moof_bytes <= 0;
 			dsk_int_dc42 <= 0;
 			dsk_int_tags <= 0;
 			dsk_int_ds <= 0;
@@ -2474,13 +2488,15 @@ module emu
 	reg [25:0] dio_a;
 	reg [15:0] dio_data;
 	reg        dio_write;
+	reg        dio_floppy_oob = 0;
 
 	always @(posedge clk_sys) begin
 		reg old_cyc = 0;
 		if(ioctl_write) begin
+			dio_floppy_oob <= (dio_index[5:0] == 6'd1) && |dio_addr[23:21];
 			dio_data <= {ioctl_data[7:0], ioctl_data[15:8]};
 			case (dio_index[1:0])
-				2'b01:   dio_a <= 26'h0180000 + {6'b0, dio_addr[19:0]};  // Floppy
+				2'b01:   dio_a <= 26'h0180000 + {5'b0, dio_addr[20:0]};  // Floppy
 				default: dio_a <= {7'b0, dio_addr[18:0]};           // ROM (1MB) at $000000 (must match addrController rom_sdram_word)
 			endcase
 			ioctl_wait <= 1;
@@ -2542,7 +2558,7 @@ module emu
 	                         card_ext_slot  ? mdc_vram_dout : memoryDataOut;
 	wire  [1:0] sdram_ds   = download_cycle ? 2'b11 :
 	                         card_ext_slot  ? 2'b11 : { !_memoryUDS, !_memoryLDS };
-	wire        sdram_we   = download_cycle ? dio_write :
+	wire        sdram_we   = download_cycle ? (dio_write && !dio_floppy_oob) :
 	                         card_ext_slot  ? card_ext_wr : !_ramWE;
 	wire        sdram_oe   = download_cycle ? 1'b0 :
 	                         card_ext_slot  ? card_ext_rd :

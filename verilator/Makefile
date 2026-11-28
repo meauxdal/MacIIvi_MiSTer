@@ -96,6 +96,7 @@ V_SRC = \
 	$(RTL)/ps2_mouse.v \
 	$(RTL)/swim.v \
 	$(RTL)/floppy.v \
+	$(RTL)/floppy_moof.v \
 	$(RTL)/floppy_track_encoder.v \
 	$(RTL)/mfm_track_encoder.v \
 	$(RTL)/scsi.v \

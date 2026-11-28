@@ -126,7 +126,7 @@ module tb_ism_sony;
 		.dataOut(dataOut),
 		.insertDisk(2'b01),      // internal drive: disk in
 		.diskEject(),
-		.diskSides(2'b01), .diskTags(2'b00),
+		.diskSides(2'b01), .diskTags(2'b00), .diskMoofBytes(46'd0),
 		.diskMFM(2'b01),         // internal disk is MFM
 		.diskHD(2'b01),          // ... and 1.44MB HD
 		.diskMotor(), .diskAct(),

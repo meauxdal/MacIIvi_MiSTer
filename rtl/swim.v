@@ -73,6 +73,7 @@ module swim
 	output [1:0] diskEject,
 	input [1:0] diskSides,
 	input [1:0] diskTags,
+	input [45:0] diskMoofBytes,
 	input [1:0] diskMFM,    // disk is MFM-format (ISM path): {ext,int}
 	input [1:0] diskHD,     // disk is 1.44MB HD: {ext,int}
 
@@ -288,6 +289,7 @@ module swim
 		.insertDisk(insertDisk[0]),
 		.diskSides(diskSides[0]),
 		.diskTags(diskTags[0]),
+		.moofBytes(diskMoofBytes[22:0]),
 		.diskEject(diskEject[0]),
 
 		.motor(diskMotor[0]),
@@ -345,6 +347,7 @@ module swim
 		.insertDisk(insertDisk[1]),
 		.diskSides(diskSides[1]),
 		.diskTags(diskTags[1]),
+		.moofBytes(diskMoofBytes[45:23]),
 		.diskEject(diskEject[1]),
 
 		.motor(diskMotor[1]),

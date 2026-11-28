@@ -186,6 +186,8 @@ this step goes away.
 
 ## Floppy disk support
 
+MOOF bitstreams up to 4 MiB mount read-only. The supported geometries are 400 KB and 800 KB GCR and 1.44 MB HD MFM.
+
 **Floppy reading works** — 800 KB GCR and 1.44 MB MFM.
 Mount images through the OSD's **"Mount Floppy"** slot. Disks are **read-only** for now:
 they mount write-protected, exactly like a locked physical floppy.

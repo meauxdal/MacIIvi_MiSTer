@@ -137,8 +137,7 @@ module addrController_top(
 	//   $0000000-$007FFFF  ROM (1MB; boot0.rom download target)
 	//   $0080000-$00FFFFF  onboard-video VRAM (1MB window backing)
 	//   $0100000-$017FFFF  reserved: mdc824 NuBus VRAM (if SDRAM-backed)
-	//   $0180000-$027FFFF  Floppy disk image 1 (2MB window)
-	//   $0280000-$037FFFF  Floppy disk image 2 (2MB window)
+	//   $0180000-$037FFFF  Internal floppy image (4 MiB)
 	//   $0380000+          RAM, contiguous (4/8/20/36/68MB → top $257FFFF)
 	// Must match the download mapping in MacIIvi.sv and verilator/sim.v.
 	// ============================================================
