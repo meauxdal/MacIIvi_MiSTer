@@ -98,7 +98,7 @@ module tb_ism_reinit;
 		.driveSel(driveSel),
 		.dataOut(dataOut),
 		.insertDisk(2'b01),
-		.diskSides(2'b01),
+		.diskSides(2'b01), .diskTags(2'b00),
 		.diskMFM(2'b01),
 		.diskHD(2'b01),
 		.diskEject(),

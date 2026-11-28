@@ -616,7 +616,7 @@ module ncr5380
 	reg scsi_cd, scsi_io, scsi_msg, scsi_req;
 	reg scsi_req_bus;  // bus-visible REQ (no HPS-fetch dropouts in data phases)
 
-	always begin
+	always @* begin
 		integer i;
 		scsi_cd = 0;
 		scsi_io = 0;
@@ -880,7 +880,7 @@ module ncr5380
 				.sd_buff_addr_hi( 5'd0 ),   // whole-frame bursts are CD-only
 				.sd_buff_dout( sd_buff_dout ),
 				.sd_buff_din( sd_buff_din[i] ),
-				.sd_buff_wr( sd_buff_wr & target_bsy[i] ),
+				.sd_buff_wr( sd_buff_wr & (io_ack[i] | ((i == 0) ? tb_ack : 1'b0)) ),
 
 				// Toolbox transport: only target 0 (ID 0) is wired to the slot.
 				.tb_mounted ( (i == 0) ? tb_mounted : 1'b0 ),
@@ -981,7 +981,7 @@ module ncr5380
 	// (PHASE_DATA_IN=3); defaults to target 1 (the OSD-mounted disk usually
 	// lands on t1, so the idle snapshot is the real disk).
 	reg [31:0] dbg_wr_mux;
-	always begin : pscw_mux
+	always @* begin : pscw_mux
 		integer j;
 		dbg_wr_mux = target_wrstall[DEVS-1];
 		// Route whichever target is in a DATA phase — WRITE (PHASE_DATA_IN=3) or

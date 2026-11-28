@@ -1099,7 +1099,7 @@ module emu
 
 		// Drive 2 tied off — mirror of MacIIvi.sv (single-SuperDrive machine)
 		.insertDisk({1'b0, dsk_int_ins}),
-		.diskSides({1'b0, dsk_int_ds}),
+		.diskSides({1'b0, dsk_int_ds}), .diskTags(2'b00),
 		.diskMFM({1'b0, dsk_int_mfm}),
 		.diskHD({1'b0, dsk_int_hd}),
 		.diskEject(diskEject),

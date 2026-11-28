@@ -127,7 +127,7 @@ module tb_disk_swap;
 		.advanceDriveHead(1'b1),
 		.newByteReady(),
 		.insertDisk(dsk_int_ins),
-		.diskSides(dsk_int_ds),
+		.diskSides(dsk_int_ds), .diskTags(2'b00),
 		.diskEject(diskEject[0]),
 		.motor(), .act(),
 		.dskReadAddr(), .dskReadAck(1'b0), .dskReadData(8'h00),
