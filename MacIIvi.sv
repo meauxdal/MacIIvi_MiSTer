@@ -82,17 +82,12 @@ module emu
 		"h4O234,Memory,8 MB,20 MB,36 MB,48 MB;",
 		"-;",
 		"P2,Video;",
-		"P3,Audio;",
-		"P4,Advanced;",
-		"-;",
-		"h0-,Changes pending;",
-		"R0,Apply and reset;",
-
 		// Aspect ratio and scale only steer the scaler, so they act at once.
 		"P2OA,Monitor,640x480 VGA,512x384 12-inch;",
 		"P2O78,Aspect ratio,Original,Full Screen,[ARC1],[ARC2];",
 		"P2OCD,Scale,Normal,V-Integer,Narrower HV-Integer,Wider HV-Integer;",
 
+		"P3,Audio;",
 		"P3-,MT32-pi;",
 		"P3OO,Use MT32-pi,Yes,No;",
 		"H1P3OQ,Synthesizer,Munt,FluidSynth;",
@@ -103,6 +98,7 @@ module emu
 		"H1P3OMN,Show info,No,Yes,LCD-On,LCD-Auto;",
 		"h1P3-;",
 
+		"P4,Advanced;",
 		"P4SC2,NVR,PRAM image;",
 		"P4R6,Clear PRAM and reset;",
 		"P4R5,Interrupt (NMI);",
@@ -110,6 +106,10 @@ module emu
 		"P4OI,CD-ROM drive,Enabled,Disabled;",
 		"P4-;",
 		"P4OE,Swap Alt/Win keys,No,Yes;",
+
+		"-;",
+		"h0-,Changes pending;",
+		"R0,Apply and reset;",
 		"I,",
 		"MT32-pi: SoundFont #0,",
 		"MT32-pi: SoundFont #1,",
