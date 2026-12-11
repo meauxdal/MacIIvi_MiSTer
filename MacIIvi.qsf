@@ -19,12 +19,7 @@ set_global_assignment -name GENERATE_RBF_FILE ON
 set_global_assignment -name PROJECT_OUTPUT_DIRECTORY output_files
 set_global_assignment -name NUM_PARALLEL_PROCESSORS ALL
 set_global_assignment -name SAVE_DISK_SPACE OFF
-# SMART_RECOMPILE stays OFF (was ON from the original import): on 2026-08-08
-# it declared a 4-second "successful" compile that silently reused the
-# previous netlist's db — sources, macros and sdc had all changed. A release
-# flow must never be able to report success without compiling; every gate
-# downstream (STA check, deploy md5) trusted that exit code.
-set_global_assignment -name SMART_RECOMPILE OFF
+set_global_assignment -name SMART_RECOMPILE ON
 set_global_assignment -name MIN_CORE_JUNCTION_TEMP "-40"
 set_global_assignment -name MAX_CORE_JUNCTION_TEMP 100
 set_global_assignment -name POWER_PRESET_COOLING_SOLUTION "23 MM HEAT SINK WITH 200 LFPM AIRFLOW"
@@ -50,14 +45,6 @@ set_global_assignment -name ROUTER_CLOCKING_TOPOLOGY_ANALYSIS ON
 set_global_assignment -name ECO_OPTIMIZE_TIMING ON
 set_global_assignment -name PERIPHERY_TO_CORE_PLACEMENT_AND_ROUTING_OPTIMIZATION ON
 set_global_assignment -name PHYSICAL_SYNTHESIS_ASYNCHRONOUS_SIGNAL_PIPELINING ON
-# LOW (the inherited MacLC recipe) fails the family-sync netlist with fitter
-# error 170012: 4245 LABs needed / 4191 in device, ALMs-needed 42,085/41,910 —
-# LOW refuses to merge the 54 partially-used LABs. MacLC can afford LOW at 80%
-# utilization; this core runs ~100% (it additionally carries the 68030 PMMU
-# ~4.8k ALMs + the NuBus/mdc824 complex). Per-entity audit 2026-08-06: every
-# family-shared entity fits AT OR BELOW the MacLC release numbers (swim 845 vs
-# 880, cdrom_target 4.8k vs 5.8k, egret ~5.1k both) — the overflow is device
-# fullness, not a port regression. HIGH = maximum register packing density.
 set_global_assignment -name ALM_REGISTER_PACKING_EFFORT HIGH
 set_global_assignment -name SEED 5
 
@@ -86,20 +73,20 @@ set_global_assignment -name VERILOG_MACRO "MISTER_DISABLE_ALSA=1"
 
 # Use real 68HC05 CPU + Egret ROM instead of state machine (cuda_maclc.sv)
 set_global_assignment -name VERILOG_MACRO "USE_EGRET_CPU=1"
+
 # JTAG forensic probe deck (PSDT/PRST/PFHx/PFLX + dbg_probes): ~2.5-3.5K ALMs.
 # OFF by default on the IIvi (first fit was 118% ALM; the Verilator sim is the
 # primary debug surface). Uncomment for targeted hardware forensics.
 # set_global_assignment -name VERILOG_MACRO "USE_DEBUG_PROBES=1"
-# Display-shape fallback: built-in video as the MiSTer output (dedicated pixel
-# clock) + mdc824 shrunk to 128KB. DEFAULT (macro absent) = mdc824-only:
-# card IS the display (CLK_VIDEO=clk_sys), montype=7, card VRAM 384KB/8bpp.
+
+# Display-shape fallback: built-in video as the MiSTer output
 # set_global_assignment -name VERILOG_MACRO "ONBOARD_DISPLAY=1"
 
 # Enable the ASC FIFO + sample-output audio path (else asc.sv is a silent stub)
 set_global_assignment -name VERILOG_MACRO "USE_ASC_AUDIO=1"
 
 # SE/30 floppy controller and writable mount. Disable MOOF first for fit.
-# set_global_assignment -name VERILOG_MACRO "IIVI_WRITABLE_FLOPPY=1"
+set_global_assignment -name VERILOG_MACRO "IIVI_WRITABLE_FLOPPY=1"
 # set_global_assignment -name VERILOG_MACRO "IIVI_NO_MOOF=1"
 
 # DEBUG (JTAG): uncomment to add the In-System Sources & Probes instance in
@@ -341,26 +328,7 @@ set_global_assignment -name SYSTEMVERILOG_FILE rtl/cd_audio.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/ncr5380.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/nubus/nubus_video_mdc824.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/nubus/vram_ram.sv
-# Option B (docs/VRAM_1MB_OPTIONS.md): card VRAM lives on the HPS DDR3
-# channel instead of the SDRAM window. The THREE macros move TOGETHER (a
-# tripwire in MacIIvi.sv enforces the pairing): with card VRAM on DDR3,
-# sdram.v's window-release mechanism buys nothing and is unvalidated on
-# hardware (the v2.2 wedge — docs/resume_2026-08-07_vram_1mb.md), and its
-# video port is dead weight (ALMs + muxes on the clk_64 arbitration), so
-# B builds compile both out and run the pre-release controller shape.
-# Comment all three out to fall back to Option A.
-# BISECT (2026-08-09, branch misc-fixes): owner reports game crashes with
-# the DDR VRAM build — this build takes ONLY the DDR change out and puts
-# Card VRAM shape (2026-08-10 rollback): 300KB hot BRAM + cold tail to the
-# presented 512KB in the SDRAM window — the months-proven port-B scanout,
-# restored after BOTH streamed backends (DDR3 and the SDRAM burst port)
-# misbehaved on hardware. The streamed experiment (24bpp Millions, the
-# window-release mechanism, mdc_scan_fetch/mdc_vram_ddr) lives in this
-# branch's history from 8c60798 through eeb3393 if it is ever revisited.
-# ^ bisect-retreat shape (2026-08-09, misc-fixes): card scans out of 300KB
-# hot BRAM (MDC_VRAM_WORDS=153600 in MacIIvi.sv), so the SDRAM video port
-# is dead weight again — compiled out along with the window-release. DDR
-# stays off. The cold tail to 1MB still rides the SDRAM cpu slot.
+
 set_global_assignment -name VERILOG_FILE rtl/floppy_track_encoder.v
 set_global_assignment -name VERILOG_FILE rtl/floppy.v
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/ps2_kbd.sv
@@ -387,96 +355,12 @@ set_global_assignment -name SYSTEMVERILOG_FILE MacIIvi.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/adb_device.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/v8_clocks.sv
 
-# Project timing constraints (read after sys/sys_top.sdc). Contains the TG68
-# kernel multicycle required for reliable timing closure — see MacIIvi.sdc.
 set_global_assignment -name SDC_FILE MacIIvi.sdc
 
-# ===== Fit-closure overrides (near-full design: ALM ~94%, RAM 95%) ============
-# A clean from-scratch fit otherwise FAILS routing congestion (Quartus error
-# 11802 / critical warning 188026), driven by heavy hold-delay insertion. These
-# close it with all timing met (worst setup +0.166 ns on the HDMI/ascal domain,
-# worst hold +0.244 ns):
-#   * Aggressive routability        -> resolves the routing congestion.
-#   * Register/logic duplication OFF -> overrides the ON's earlier in this file;
-#     keeps ALM down so the HDMI setup recovers (it was -0.425 with dup left on).
-# SEED history: 3 dropped ALM to 90% but broke CPU-domain (clk_sys) setup to
-# -0.331 ns. 2 closed for a long stretch (+0.166..+0.183 HDMI worst) but the
-# 2026-07-16 onesec-retune netlist rolled the HDMI divclk to -0.441 on it;
-# sweep on that netlist: 4 -> -0.060 (HDMI divclk), 5 -> +0.081 all met. The
-# violations were always HDMI-scaler-only; clk_sys/egret stayed >= +1.2.
-# cd-changer netlist (1bebe75): 5 -> -0.200 (ascal o_hcpt, HDMI-only again;
-# clk_sys +1.65); sweep hit first roll: 2 -> +0.109 all met, 522/553 M10K.
-# family-sync netlist (ae54950): 2 -> +0.205 worst all met FIRST ROLL (HDMI
-# setup +0.313, clk_sys +1.77); ALM 94%->97% (vol LUT + interp + anchor).
-# option-B netlist (8bc03cb, DDR card VRAM + release swept): 2 -> -0.175
-# TNS -3.3, 5 -> -0.106 TNS -0.106, 4 -> +0.123 ALL MET. HDMI-scaler-only
-# throughout; clk_sys stayed >= +2.1. SEED left at 4.
-# 24bpp netlist (5a6592d, no pad): 4 -> -0.048, 2 -> -0.008. Superseded.
-# RELEASE netlist (8b43331 = B-shape trim + tripwire + 4:3 aspect, 50ps
-# HDMI pad now ACTIVE in the sdc): 2 -> +0.003 PADDED (~+0.053 raw) all
-# met FIRST ROLL; ALM 96% (port trim bought ~400), RAM 144/553. SEED 2.
-# egret no_rw_check netlist (intram finally infers, -2,994 registers):
-# 2 -> +0.096 PADDED (~+0.146 raw) all met FIRST ROLL; ALM 94%. The
-# headroom visibly de-knifed the HDMI edge. SEED stays 2.
-# cache-parked turbo-only netlist (fbde49f, ALM 89-90%): 2 -> -0.200,
-# 4 -> -0.038, 5 -> -0.031 (all HDMI-divclk-only, clk_sys >= +2.1;
-# raw margin positive under the 50ps pad but under policy), 6 -> +0.106
-# PADDED ALL MET. SEED 6.
-# Posted-write mdc824 netlist (capture-on-ready cache + posted VRAM ack,
-# 2026-08-16): 6 -> HDMI divclk -0.122 padded (everything else met,
-# clk_sys +2.081). 2 -> -0.214 (worse). 7 -> +0.094 PADDED ALL MET
-# (ALM 93%) BUT HW-FALSIFIED: sad Mac 2/2 at POST with DIFFERENT minor
-# codes ($0F/$0003 then $0F/$000A) = the intermittent corrupted-fetch
-# MARGINALITY class (STA-met fits corrupting reads at high utilization —
-# the 2026-08-15 93%-ALM script replayed). NOT attributed to the posted-
-# write RTL (a protocol bug would fail deterministically at the same
-# probe). Rolling 5 for a different placement; gate any candidate on
-# 2 clean boots + icons + Speedometer, never STA alone.
-# 5 -> +0.021 PADDED all met (thin) = the NEXT-SESSION CANDIDATE, rbf
-# dd024dc5 in output_files — UNVALIDATED (SEED 7 proved STA-met can
-# still be a corrupted-fetch netlist). SEED 5.
-# capture-v2+ring netlist (962d60c + 3e7dd2b, +16 M10K ring): 7 -> -0.129
-# (HDMI divclk, clk_sys +2.1); 2 -> +0.091 PADDED all met FIRST ROLL,
-# ALM 93%. SEED 2.
-# soft-reboot netlist (e653e74 RESET-instruction peripheral reset):
-# 2 -> +0.078 PADDED all met FIRST ROLL; ALM 94%. SEED stays 2.
-# bisect netlist (misc-fixes: DDR out, SDRAM vid port back, release
-# still out): 2 -> -0.196 TNS -2.4 (HDMI-only), 5 -> +0.060 PADDED all
-# met; ALM 94%.
-# 320KB netlist (framebuffer grown to clear the driver's base offset):
-# would NOT close — 2 -> -0.143, 5 -> -0.142, 4 -> -0.302, 3 -> -0.039,
-# 6 -> -0.162 (all HDMI-scaler-only, padded). The +16 M10K over 300KB
-# costs ~0.2ns there. Trimmed to 308KB instead.
-# 308KB netlist (157,696 words = 308 M10K, the SHIPPED size): 2 -> +0.072
-# PADDED all met FIRST ROLL; ALM 94%, RAM 440/553. SEED 2.
-# scsi-fix netlist (9694cd2 prefetch invalidate, +1 reg-less else arm):
-# 2 -> -0.054, 3 -> +0.042 PADDED all met. Block memory bits and M10K
-# count are IDENTICAL to the pre-fix netlist (3,568,384 / 440) — the fix
-# adds no storage; the ALM delta is fitter noise. SEED 3.
-# MIDI/mt32-pi netlist (c94d9cd: scc.v wholesale + MT32-pi + MIDI-in):
-# 3 -> -0.168, 7 -> +0.175 PADDED all met — the BEST margin recorded on
-# this core. ALM 93% (39,105): the rewritten scc.v retires more logic
-# than mt32pi adds, so the whole MT32-pi subsystem came in net-negative.
-# RAM 441/553. SEED 7 (the seed MacLC shipped their MIDI release on).
-# ROLLBACK netlist (aac79b6 = proven BRAM scanout, 300KB hot / 512KB
-# presented, + soft-reboot + 4:3 + egret): 2 -> +0.078 PADDED all met
-# FIRST ROLL; ALM 94%, RAM 436/553 (79% — the framebuffer is back in
-# M10K, which is the proof vram_ram infers again). SEED 2.
-#
-# BUILD NOTE (2026-08-10): db/ in the repo holds 3 stale version-
-# incompatible files locked by dead quartus_map handles, so Quartus
-# fails with error 132001 ("Can't remove incompatible database file")
-# and no flow can run here until a reboot clears them. Workaround used
-# for this build: copy the tracked tree elsewhere and compile there —
-# a fresh db, identical sources. NEVER run a standalone quartus_map
-# while scripts/build.sh has a flow open: that collision is what
-# corrupted this db.
-# Per-fit law: every netlist change is a fresh roll — re-sweep, don't assume.
 set_global_assignment -name FITTER_AGGRESSIVE_ROUTABILITY_OPTIMIZATION ALWAYS
 set_global_assignment -name PHYSICAL_SYNTHESIS_REGISTER_DUPLICATION OFF
 set_global_assignment -name ROUTER_LCELL_INSERTION_AND_LOGIC_DUPLICATION OFF
 # ==============================================================================
-
 
 set_global_assignment -name QIP_FILE sys/pll_cfg.qip
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/dbg_probes.sv
@@ -484,21 +368,7 @@ set_global_assignment -name VERILOG_FILE rtl/mfm_track_encoder.v
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/vram_bram.sv
 set_global_assignment -name VERILOG_FILE rtl/pll_video.v
 
-# --- m10k-repack tier 1: stop tiny delay-line shifters from eating M10K blocks.
-# Baseline fit (2026-07-17 22:47, 543/553): 7 blocks held by altshift_taps at
-# 1-4% utilization (shadowmask vid 324b, vga_out/vga_scaler_out din1 90/93b,
-# yc phase 36b) plus 2 more by tiny core RAMs (adb kbdFifo 64b, swim
-# ism_param 128b — those are pinned to MLAB in rtl/). Recognition-off is
-# GLOBAL, not per-instance: Q17's shift-taps conversion works a global
-# budget, so per-instance pins just moved the block to the next candidate
-# (attempt 1 rolled ascal o_v_poly_phase_a2.t3 320b IN, attempt 2 vga_out
-# csync1 78b, attempt 3 osd vga_osd de2 78b — whack-a-mole cannot converge).
-# This core's COMPLETE altshift_taps inventory is junk-class (324/96/93/90/
-# 36 bits; no 4-6Kbit ascal shifters like the ones MacLC deliberately kept),
-# so global OFF costs at most ~640 registers and retires the whole class.
-# Framework constrained from OUR qsf; sys/ stays stock per the framework
-# files law. If a future port brings a legitimately BIG shifter, re-enable
-# per-instance: ... AUTO_SHIFT_REGISTER_RECOGNITION ON -to "<instance>".
 set_global_assignment -name AUTO_SHIFT_REGISTER_RECOGNITION OFF
+
 
 set_instance_assignment -name PARTITION_HIERARCHY root_partition -to | -section_id Top

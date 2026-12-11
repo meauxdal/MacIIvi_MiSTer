@@ -111,5 +111,8 @@ SingleStepTests/*/make*.log
 # AI agent instructions and settings (kept locally, not in the repo)
 CLAUDE.md
 AGENTS.md
+HANDOFF.md
+ROADMAP.md
 .claude/
 .codex/
+
