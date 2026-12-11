@@ -97,7 +97,7 @@ module se30_flp_loader #(
 
   // sector staging RAM: load-then-drain rather than double-buffered, since
   // the SDRAM side is paced by the disk port
-  reg [15:0] buf_ram [0:255];
+  (* ramstyle = "M10K,no_rw_check" *) reg [15:0] buf_ram [0:255];
   reg [15:0] buf_q;
   reg  [7:0] buf_idx;                  // the word buf_q was read from
   reg  [7:0] drain_idx;
@@ -147,7 +147,7 @@ module se30_flp_loader #(
 
   // file block 0's first 42 words, as they stream in (byte-swapped like
   // the payload: file byte 2k in the high half)
-  reg [15:0] hdr_ram [0:63];
+  (* ramstyle = "M10K,no_rw_check" *) reg [15:0] hdr_ram [0:63];
   always @(posedge clk) begin
     if (state == S_RD && sd_buff_wr && sd_ack && sd_lba == 32'd0 && sd_buff_addr < 8'd42)
       hdr_ram[sd_buff_addr[5:0]] <= sw_data;

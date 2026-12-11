@@ -88,7 +88,7 @@ module se30_flp_sdwriter #(
 );
 
   // ------------------------------------------------------------ the queue
-  reg  [12:0] q_mem [0:(1<<QDEPTH_BITS)-1];
+  (* ramstyle = "M10K,no_rw_check" *) reg [12:0] q_mem [0:(1<<QDEPTH_BITS)-1];
   reg [QDEPTH_BITS:0] wr_ptr, rd_ptr;
   wire [QDEPTH_BITS:0] count = wr_ptr - rd_ptr;
   wire        empty = (count == 0);
@@ -123,7 +123,7 @@ module se30_flp_sdwriter #(
   assign cm_ready = (ps == 3'd0) && !cm_done && (count <= (1 << QDEPTH_BITS) - 4);
 
   // ------------------------------------------------------------ the block buffer
-  reg  [15:0] blk [0:255];
+  (* ramstyle = "M10K,no_rw_check" *) reg [15:0] blk [0:255];
   reg         blk_we;
   reg   [7:0] blk_wa;
   reg  [15:0] blk_wd;

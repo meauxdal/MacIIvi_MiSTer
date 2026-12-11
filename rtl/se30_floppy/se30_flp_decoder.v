@@ -184,7 +184,7 @@ module se30_flp_decoder #(
   reg  [9:0] bidx;                               // the sector byte being written
   reg  [7:0] wq0, wq1, wq2;                      // a group's bytes, waiting to be written
   reg  [1:0] wqn;                                // how many
-  reg  [7:0] sbuf [0:523];                       // the sector: 12 tags, 512 data
+  (* ramstyle = "M10K,no_rw_check" *) reg [7:0] sbuf [0:523]; // 12 tags, 512 data
   reg  [9:0] sb_ra;
   reg  [7:0] sb_q;
   reg        sb_we;
