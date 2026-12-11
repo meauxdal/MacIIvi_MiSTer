@@ -106,7 +106,11 @@ module emu
 		"H2P3ORS,Munt ROM,MT-32 v1,MT-32 v2,CM-32L;",
 		"H3P3OTV,SoundFont,0,1,2,3,4,5,6,7;",
 		"h1P3-;",
+`ifdef IIVI_MT32_LCD
 		"H1P3OMN,Show info,No,Yes,LCD-On,LCD-Auto;",
+`else
+		"H1P3OMN,Show info,No,Yes;",
+`endif
 		"h1P3-;",
 
 		"P4,Advanced;",
@@ -682,18 +686,16 @@ module emu
 	assign CLK_VIDEO = clk_sys;
 	assign CE_PIXEL  = mdc_ce_pixel;
 
-	// Video Output — the 8*24 card's scanout (vga_blank is a display enable),
-	// with the MT32-pi LCD overlay composited on the FINAL VGA_R/G/B.
-	// ao486 convention: inside the LCD box the video dims to the low 6 bits
-	// and the white text pixel is OR'd into the top 2 bits. mt32_lcd_en/pix
-	// are generated inside sys/mt32pi.sv from the CLK_VIDEO we hand it —
-	// here clk_sys, the card's own scanout domain, so same-domain.
-	// (The ONBOARD_DISPLAY fallback branch above is left un-composited:
-	// it is a bring-up shape, and the overlay is purely cosmetic.)
+`ifdef IIVI_MT32_LCD
 	wire       mt32_lcd   = mt32_lcd_en & mt32_lcd_on;
 	assign VGA_R  = mt32_lcd ? {{2{mt32_lcd_pix}}, mdc_r[7:2]} : mdc_r;
 	assign VGA_G  = mt32_lcd ? {{2{mt32_lcd_pix}}, mdc_g[7:2]} : mdc_g;
 	assign VGA_B  = mt32_lcd ? {{2{mt32_lcd_pix}}, mdc_b[7:2]} : mdc_b;
+`else
+	assign VGA_R  = mdc_r;
+	assign VGA_G  = mdc_g;
+	assign VGA_B  = mdc_b;
+`endif
 	assign VGA_DE = mdc_blank;
 	assign VGA_VS = mdc_vs;
 	assign VGA_HS = mdc_hs;
@@ -911,15 +913,7 @@ module emu
 	assign UART_TXD = serialOut;
 
 	// ------------------------------------------------------------------------
-	// MT32-pi on the user port (framework module sys/mt32pi.sv): serial MIDI
-	// out on USER_OUT[1] at the SCC's programmed rate, I2S synth audio back on
-	// USER_IN[2/4/5], I2C detection/control on USER_IN[0]/[3]. The synth path
-	// runs in the fixed 24.576 MHz CLK_AUDIO domain; the LCD-overlay raster
-	// tracker runs on the video clock we pass it (clk_sys = the mdc824 card's
-	// scanout domain) and its box is composited into VGA_R/G/B above.
-	// Mode/ROM/SoundFont come from the OSD Audio page (cfg[31:24], applied
-	// at reset); "Show info" (cfg[23:22]) selects the readout:
-	// 1=Yes -> framework OSD info popup, 2/3=LCD-On/LCD-Auto -> LCD overlay.
+	// User-port MIDI, I2S audio and I2C mode control from the Audio page.
 	// ------------------------------------------------------------------------
 	wire [15:0] mt32_i2s_l, mt32_i2s_r;
 	wire        mt32_available;
@@ -927,17 +921,26 @@ module emu
 	wire        mt32_disable = cfg[24];                    // "Use MT32-pi" = No
 	wire        mt32_mute    = mt32_available & mt32_disable;
 	wire        mt32_use     = mt32_available & ~mt32_disable;
-	wire  [1:0] mt32_info    = cfg[23:22];                 // Show Info: No/Yes/LCD-On/LCD-Auto
+	wire  [1:0] mt32_info    = cfg[23:22];
 	wire  [7:0] mt32_mode, mt32_rom, mt32_sf;
 	wire        mt32_newmode;
+`ifdef IIVI_MT32_LCD
 	wire        mt32_lcd_en, mt32_lcd_pix, mt32_lcd_update;
+`endif
 	mt32pi mt32pi
 	(
 		.CLK_AUDIO(CLK_AUDIO),
-		.CLK_VIDEO(clk_sys),        // card scanout domain (see CLK_VIDEO above)
+`ifdef IIVI_MT32_LCD
+		.CLK_VIDEO(clk_sys),
 		.CE_PIXEL(mdc_ce_pixel),
 		.VGA_VS(mdc_vs),
 		.VGA_DE(mdc_blank),
+`else
+		.CLK_VIDEO(1'b0),
+		.CE_PIXEL(1'b0),
+		.VGA_VS(1'b0),
+		.VGA_DE(1'b0),
+`endif
 		.USER_IN(USER_IN),
 		.USER_OUT(USER_OUT),
 		.reset(~n_reset),
@@ -953,9 +956,15 @@ module emu
 		.mt32_rom(mt32_rom),
 		.mt32_sf(mt32_sf),
 		.mt32_newmode(mt32_newmode),
+`ifdef IIVI_MT32_LCD
 		.mt32_lcd_en(mt32_lcd_en),
 		.mt32_lcd_pix(mt32_lcd_pix),
 		.mt32_lcd_update(mt32_lcd_update)
+`else
+		.mt32_lcd_en(),
+		.mt32_lcd_pix(),
+		.mt32_lcd_update()
+`endif
 	);
 
 	// "Show Info = Yes": on a Pi-acknowledged mode change (mt32_newmode
@@ -975,9 +984,8 @@ module emu
 		                  (mt32_mode == 'hA1 && mt32_rom == 2) ?  4'd11 : 4'd12;
 	end
 
-	// LCD overlay visibility (ao486 pattern): "LCD-On" pins it up, "LCD-Auto"
-	// shows it while the Pi pushes LCD updates and drops it after a timeout.
-	// The timeout counts clk_sys ticks (32.5 MHz here) — ~1.5 s. Cosmetic.
+`ifdef IIVI_MT32_LCD
+	// LCD-Auto shows the overlay for 50 million clk_sys ticks after an update.
 	reg mt32_lcd_on;
 	always @(posedge clk_sys) begin
 		int to;
@@ -996,6 +1004,7 @@ module emu
 			end
 		end
 	end
+`endif
 
 	assign UART_RTS = serialRTS ;
 	assign UART_DTR = UART_DSR;
