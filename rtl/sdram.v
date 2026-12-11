@@ -44,7 +44,10 @@ module sdram
 	input [1:0]         ds,         // upper/lower data strobe
 	input               oe,         // cpu/chipset requests read
 	input               we,         // cpu/chipset requests write
-	output              ram_ready   // 1 = dout holds valid data for the address on `addr`
+	output              ram_ready,  // 1 = dout holds valid data for addr
+	output              write_ready, // 1 = a write to addr reached CAS this slot
+	output reg [25:0]   dout_addr,
+	output reg          dout_valid
 );
 
 localparam RASCAS_DELAY   = 3'd2;   // tRCD=20ns -> 3 cycles@128MHz
@@ -168,9 +171,9 @@ reg [25:0] addr_latch;
 // Mac). That the re-read retry boots PROVES the data is in SDRAM and the single read
 // was merely mis-timed. dout_addr/dout_valid record which address `dout` currently
 // holds; any write invalidates it, so a read can never return pre-write data.
-reg [25:0] dout_addr;
-reg        dout_valid;
+reg        write_valid;
 assign ram_ready = dout_valid && (dout_addr == addr);
+assign write_ready = write_valid && (addr_latch == addr);
 
 always @(posedge clk_64) begin
 	sd_cmd <= CMD_INHIBIT;  // default: idle (with nCS=1: INHIBIT to chip 0,
@@ -179,6 +182,7 @@ always @(posedge clk_64) begin
 
 	if(reset != 0) begin
 		dout_valid <= 1'b0;
+		write_valid <= 1'b0;
 		// init ladder, one command slot per chipset cycle (~123ns apart), run
 		// for BOTH chips of a 128MB module (even slot = chip 0, odd = chip 1;
 		// on 32/64MB modules the chip-1 slots land on a deselected nCS and are
@@ -211,6 +215,7 @@ always @(posedge clk_64) begin
 		// RAS phase
 		// -------------------  cpu/chipset read/write ----------------------
 		if(t == STATE_CMD_START) begin
+			write_valid <= 1'b0;
 			{oe_latch, we_latch} <= {oe, we};
 			if (we) dout_valid <= 1'b0;   // a write invalidates the read-data cache
 			if (we || oe) begin
@@ -239,6 +244,7 @@ always @(posedge clk_64) begin
 		// walk read's row and column always reference the same location. Write
 		// DATA and the byte strobes stay LIVE — they are only valid at CAS.
 		if(t == STATE_CMD_CONT && (we_latch || oe_latch)) begin
+			write_valid <= we_latch;
 			sd_cmd <= we_latch?CMD_WRITE:CMD_READ;
 			sd_cs_r <= addr_latch[25];   // same chip as the ACTIVE row
 			if (we_latch) sd_data <= din;

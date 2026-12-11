@@ -70,7 +70,18 @@ module emu
 		"MacIIvi;UART57600:115200,MIDI;",
 		// One floppy, like the real IIvi. Keep index F1: the mount latches
 		// key on dio_menu==1.
+`ifdef IIVI_NO_MOOF
+		"F1,DSKIMGIMADC4,Floppy;",
+`else
 		"F1,DSKIMGIMADC4MO*,Floppy;",
+`endif
+`ifdef IIVI_WRITABLE_FLOPPY
+`ifdef IIVI_NO_MOOF
+		"SC6,DSKIMGIMADC4,Floppy (writable);",
+`else
+		"SC6,DSKIMGIMADC4MO*,Floppy (writable);",
+`endif
+`endif
 		"SC0,IMGVHDHDA,SCSI disk (ID 0);",
 		"SC1,IMGVHDHDA,SCSI disk (ID 1);",
 		"SC4,ISOTO*CUEBINCHD,CD-ROM (ID 3);",
@@ -198,7 +209,20 @@ module emu
 	localparam VD_TOOLBOX = 3;         // BlueSCSI Toolbox shared folder -> hps_io slot 3
 	localparam VD_CDROM  = 4;          // CD-ROM image (SCSI ID 3) -> hps_io slot 4
 	localparam VD_CD_TOOLBOX = 5;      // BlueSCSI Toolbox CD Changer control -> hps_io slot 5
+`ifdef IIVI_WRITABLE_FLOPPY
+	localparam VD_FLOPPY = 6;
+	localparam VDNUM     = 7;
+	wire img_readonly;
+	wire [5:0] sd_blk_cnt[VDNUM];
+	genvar slot;
+	generate
+		for (slot = 0; slot < VDNUM; slot = slot + 1) begin : sector_count
+			assign sd_blk_cnt[slot] = 6'd0;
+		end
+	endgenerate
+`else
 	localparam VDNUM     = 6;          // total hps_io block devices
+`endif
 
 	// the status register is controlled by the on screen display (OSD)
 	wire [31:0] status;
@@ -601,6 +625,10 @@ module emu
 		
 		.img_mounted(img_mounted),
 		.img_size(img_size),
+`ifdef IIVI_WRITABLE_FLOPPY
+		.img_readonly(img_readonly),
+		.sd_blk_cnt(sd_blk_cnt),
+`endif
 
 		.ioctl_download(dio_download),
 		.ioctl_index(dio_index),
@@ -1480,7 +1508,11 @@ module emu
 	wire [17:0] v8_vram_raddr;
 	wire [15:0] v8_vram_rdata;
 
-	addrController_top ac0
+	addrController_top
+`ifdef IIVI_WRITABLE_FLOPPY
+		#(.LEGACY_DISK(0))
+`endif
+	ac0
 	(
 		.clk(clk_sys),
 		.clk8(clk8),
@@ -2168,6 +2200,10 @@ module emu
 		memoryOverlayOn_prev <= memoryOverlayOn;
 	end
 
+`ifdef IIVI_WRITABLE_FLOPPY
+	wire [7:0] flop_rdata;
+	wire flop_head;
+`endif
 	dataController_top dataController (
 		.clk32(clk_sys),
 		.clk8_en_p(clk8_en_p),
@@ -2238,6 +2274,18 @@ module emu
 
 
 		// floppy disk interface
+`ifdef IIVI_WRITABLE_FLOPPY
+		.ext_swim_data(flop_rdata),
+		.ext_swim_head(flop_head),
+		.insertDisk(2'd0),
+		.diskSides(2'd0),
+		.diskTags(2'd0),
+		.diskMoofBytes(46'd0),
+		.diskMFM(2'd0),
+		.diskHD(2'd0),
+		.dskReadAckInt(1'b0),
+		.dskReadAckExt(1'b0),
+`else
 		// Drive 2 tied off — single-SuperDrive machine (see CONF_STR note).
 		// Constant zeros let synthesis fold the ext-drive cones in swim.v
 		// without touching the family-shared file.
@@ -2254,6 +2302,7 @@ module emu
 		.dskReadAckExt(dskReadAckExt),
 		.diskMotor(diskMotor),
 		.diskAct(diskAct),
+`endif
 
 		// block device interface for scsi disk (slots 0,1)
 		.img_mounted(img_mounted[SCSI_DEVS-1:0]),
@@ -2381,12 +2430,13 @@ module emu
 	);
 
 	wire moof_sig, moof_valid, moof_ds, moof_hd;
+	wire [7:0] moof_ticks;
 	moof_header floppy_moof_info (
 		.clk(clk_sys), .clear(dc42_header_word && dio_addr == 0),
-		.write_word(dc42_header_word && dio_addr < 24'd11),
+		.write_word(dc42_header_word && dio_addr < 24'd13),
 		.word_addr(dio_addr[7:0]), .word_data(ioctl_data),
 		.file_size({39'd0, dio_addr, 1'b0}), .signature(moof_sig),
-		.valid(moof_valid), .double_sided(moof_ds), .hd_mfm(moof_hd)
+		.valid(moof_valid), .double_sided(moof_ds), .hd_mfm(moof_hd), .ticks(moof_ticks)
 	);
 	reg [22:0] dsk_int_moof_bytes = 0;
 
@@ -2502,14 +2552,84 @@ module emu
 			ioctl_wait <= 1;
 		end
 
-		old_cyc <= dioBusControl;
-		if(~dioBusControl) dio_write <= ioctl_wait;
-		if(old_cyc & ~dioBusControl & dio_write) ioctl_wait <= 0;
+		old_cyc <= dio_transfer_slot;
+		if(!dio_transfer_slot) dio_write <= ioctl_wait;
+		if(old_cyc && !dio_transfer_slot && dio_write) ioctl_wait <= 0;
 	end
 
 
 	// sdram used for ram/rom maps directly into 68k address space
-	wire download_cycle = dio_download && dioBusControl;
+	wire dio_transfer_slot = dioBusControl && !flop_slot;
+	wire download_cycle = dio_download && dio_transfer_slot;
+
+`ifdef IIVI_WRITABLE_FLOPPY
+	wire flop_req, flop_we, flop_motor, flop_eject;
+	wire [23:0] flop_addr;
+	wire [15:0] flop_wdata;
+	wire sdram_write_ready;
+	wire [25:0] sdram_read_addr;
+	wire sdram_read_valid;
+	reg flop_ack;
+	reg flop_grant;
+	reg flop_read_tail;
+	reg flop_slot_we;
+	reg [23:0] flop_slot_addr;
+	reg [15:0] flop_slot_data;
+	reg [15:0] flop_rdata_ram;
+	wire flop_slot = flop_grant && dioBusControl;
+	// Select the disk request before RAS and retain its data through CAS.
+	always @(posedge clk_sys) begin
+		if (!pll_locked_s) begin
+			flop_grant <= 0;
+			flop_read_tail <= 0;
+		end else begin
+			flop_read_tail <= flop_slot && memoryLatch && !flop_slot_we;
+		end
+		if (pll_locked_s && memoryLatch && !dioBusControl) begin
+			flop_grant <= flop_req && !flop_ack && !dio_download;
+			flop_slot_we <= flop_we;
+			flop_slot_addr <= flop_addr;
+			flop_slot_data <= flop_wdata;
+		end
+		if (!pll_locked_s || !flop_req)
+			flop_ack <= 0;
+		else if (flop_slot_addr == flop_addr && flop_slot_we == flop_we &&
+		         ((flop_slot && memoryLatch && flop_slot_we && sdram_write_ready) ||
+		          (flop_read_tail && sdram_read_valid && sdram_read_addr == {2'd0, flop_slot_addr}))) begin
+			flop_ack <= 1;
+			flop_rdata_ram <= sdram_out;
+		end
+	end
+	assign diskEject = {1'b0, flop_eject};
+	assign diskMotor = {1'b0, flop_motor};
+	assign diskAct = {1'b0, sd_rd[VD_FLOPPY] || sd_wr[VD_FLOPPY]};
+	assign dskReadAddrIntImage = 0;
+	assign dskReadAddrExt = 0;
+	iivi_floppy
+`ifdef IIVI_NO_MOOF
+		#(.ENABLE_MOOF(0))
+`endif
+	floppy_drive (
+		.clk(clk_sys), .fclk_en(clk16_en_p), .media_reset_n(pll_locked_s),
+		.mac_reset_n(n_reset), .swim_reset_n(_cpuReset && !soft_periph_rst),
+		.swim_sel(selectIWM && !_cpuUDS), .swim_rw(_cpuRW), .swim_rs(cpuAddr[12:9]),
+		.swim_wdata(cpuDataOut[7:0]), .swim_rdata(flop_rdata), .head_sel(flop_head),
+		.motor(flop_motor), .eject(flop_eject),
+		.legacy_download(dio_download && dio_menu == 6'd1), .legacy_in(dsk_int_ins),
+		.legacy_ds(dsk_int_ds), .legacy_mfm(dsk_int_mfm), .legacy_hd(dsk_int_hd),
+		.legacy_dc42(dsk_int_dc42), .legacy_tags(dsk_int_tags),
+		.legacy_moof_bytes(dsk_int_moof_bytes), .legacy_moof_ticks(moof_ticks),
+		.img_mounted(img_mounted[VD_FLOPPY]), .img_size(img_size),
+		.img_readonly(img_readonly),
+		.sd_lba(sd_lba[VD_FLOPPY]), .sd_rd(sd_rd[VD_FLOPPY]), .sd_wr(sd_wr[VD_FLOPPY]),
+		.sd_ack(sd_ack[VD_FLOPPY]), .sd_buff_addr(sd_buff_addr[7:0]),
+		.sd_buff_dout(sd_buff_dout), .sd_buff_wr(sd_buff_wr), .sd_buff_din(sd_buff_din[VD_FLOPPY]),
+		.mem_req(flop_req), .mem_we(flop_we), .mem_addr(flop_addr), .mem_wdata(flop_wdata),
+		.mem_rdata(flop_rdata_ram), .mem_ack(flop_ack)
+	);
+`else
+	wire flop_slot = 1'b0;
+`endif
 
 	// ============================================================
 	// VRAM is left uninitialized — the Mac's video driver clears and
@@ -2538,7 +2658,7 @@ module emu
 	// Priority: download > floppy staging > card ext > cpu.
 	wire [25:0] card_ext_addr = 26'h0100000 + {6'd0, mdc_vram_addr[19:0]};
 	wire        card_ext_req  = card_ext_rd || card_ext_wr;
-	wire        card_ext_slot = card_ext_req && !download_cycle
+	wire        card_ext_slot = card_ext_req && !download_cycle && !flop_slot
 	                            && !dskReadAckInt && !dskReadAckExt;
 	reg  [3:0]  card_ext_wcnt = 4'd0;
 	always @(posedge clk_sys) begin
@@ -2553,14 +2673,26 @@ module emu
 	assign card_ext_din   = sdram_out;
 
 	wire [25:0] sdram_addr = download_cycle ? dio_a :
+`ifdef IIVI_WRITABLE_FLOPPY
+	                         flop_slot      ? {2'd0, flop_slot_addr} :
+`endif
 	                         card_ext_slot  ? card_ext_addr : memoryAddr;
 	wire [15:0] sdram_din  = download_cycle ? dio_data :
+`ifdef IIVI_WRITABLE_FLOPPY
+	                         flop_slot      ? flop_slot_data :
+`endif
 	                         card_ext_slot  ? mdc_vram_dout : memoryDataOut;
-	wire  [1:0] sdram_ds   = download_cycle ? 2'b11 :
+	wire  [1:0] sdram_ds   = (download_cycle || flop_slot) ? 2'b11 :
 	                         card_ext_slot  ? 2'b11 : { !_memoryUDS, !_memoryLDS };
 	wire        sdram_we   = download_cycle ? (dio_write && !dio_floppy_oob) :
+`ifdef IIVI_WRITABLE_FLOPPY
+	                         flop_slot      ? flop_slot_we :
+`endif
 	                         card_ext_slot  ? card_ext_wr : !_ramWE;
 	wire        sdram_oe   = download_cycle ? 1'b0 :
+`ifdef IIVI_WRITABLE_FLOPPY
+	                         flop_slot      ? !flop_slot_we :
+`endif
 	                         card_ext_slot  ? card_ext_rd :
 	                         (!_ramOE || !_romOE || dskReadAckInt || dskReadAckExt);
 	wire [15:0] sdram_do   = download_cycle ? 16'hffff :
@@ -2646,6 +2778,11 @@ module emu
 		.oe             ( sdram_oe                 ),
 		.dout           ( sdram_out                ),
 		.ram_ready      ( sdram_ram_ready          )
+`ifdef IIVI_WRITABLE_FLOPPY
+		,.write_ready   ( sdram_write_ready        )
+		,.dout_addr     ( sdram_read_addr          )
+		,.dout_valid    ( sdram_read_valid         )
+`endif
 	);
 
 endmodule

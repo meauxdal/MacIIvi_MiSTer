@@ -1,4 +1,6 @@
-module addrController_top(
+module addrController_top #(
+	parameter LEGACY_DISK = 1
+) (
 	// clocks:
 	input clk,
 	output clk8,
@@ -186,8 +188,8 @@ module addrController_top(
 	// ============================================================
 	// Extra bus slots (disk reads)
 	// ============================================================
-	assign dskReadAckInt = (extraBusControl == 1'b1) && (extra_slot_count == 0);
-	assign dskReadAckExt = (extraBusControl == 1'b1) && (extra_slot_count == 1);
+	assign dskReadAckInt = LEGACY_DISK && extraBusControl && (extra_slot_count == 0);
+	assign dskReadAckExt = LEGACY_DISK && extraBusControl && (extra_slot_count == 1);
 
 	// Final SDRAM word address output
 	assign memoryAddr =

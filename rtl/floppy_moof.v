@@ -256,14 +256,17 @@ module moof_header (
     output            signature,
     output            valid,
     output            double_sided,
-    output            hd_mfm
+    output            hd_mfm,
+    output      [7:0] ticks
 );
 reg [3:0] magic;
 reg [7:0] disk_type;
+reg [7:0] timing;
 always @(posedge clk) begin
     if (clear) begin
         magic <= 0;
         disk_type <= 0;
+        timing <= 0;
     end
     if (write_word) begin
         case (word_addr)
@@ -272,12 +275,14 @@ always @(posedge clk) begin
             8'd2: magic[2] <= word_data == 16'h0aff;
             8'd3: magic[3] <= word_data == 16'h0a0d;
             8'd10: disk_type <= word_data[15:8];
+            8'd12: timing <= word_data[7:0];
             default: ;
         endcase
     end
 end
 assign signature = &magic;
 assign hd_mfm = disk_type == 8'd3;
+assign ticks = timing != 0 ? timing : hd_mfm ? 8'd8 : 8'd16;
 assign double_sided = disk_type == 8'd2 || hd_mfm;
 assign valid = signature && (disk_type == 8'd1 || double_sided) &&
                file_size >= 64'd1536 && file_size <= 64'd4194304;

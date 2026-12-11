@@ -192,8 +192,16 @@ MOOF bitstreams up to 4 MiB mount read-only. The supported geometries are 400 KB
 Mount images through the OSD's **"Mount Floppy"** slot. Disks are **read-only** for now:
 they mount write-protected, exactly like a locked physical floppy.
 
-The IIvi has a single internal SuperDrive and no external floppy port, so the core
-exposes one floppy slot.
+The IIvi has a single internal SuperDrive. The experimental SE/30 floppy port
+adds **Floppy (writable)** on MiSTer slot 6 for that same drive. Enable
+`IIVI_WRITABLE_FLOPPY` in `MacIIvi.qsf` to build it. The original **Floppy**
+entry still loads read-only media. Eject from the guest before switching images
+so DiskCopy checksums can be flushed. The writable path supports raw, DiskCopy,
+and MOOF images. Define `IIVI_NO_MOOF` with this build to omit MOOF and reduce
+the track buffer.
+
+The port uses Daniel Baum's SE/30 drive and controller with the floppy image
+code from `MacSE30_MiSTer_db0` at `d3f03a8`.
 
 Both common image formats are auto-detected — no conversion needed:
 
@@ -290,6 +298,23 @@ A Verilator testbench is provided for development:
 cd verilator
 make
 ./obj_dir/Vemu --help
+bash check_models.sh
+```
+
+The model check runs both IIvi and Performa 600 with stock ROM and 8 MB through
+early ROM execution. It writes separate logs, traces, and exit statuses to
+`scratch/boot-baseline`. Pass a ROM and results directory as the two positional
+arguments. `FRAMES` and `WALL_LIMIT` override the default of 11 frames and 90
+seconds per model.
+
+Run the experimental floppy seam test from the repository root with Icarus
+Verilog:
+
+```bash
+mkdir -p scratch
+iverilog -g2012 -s tb_iivi_floppy -o scratch/iivi-floppy.vvp \
+  verilator/tb_iivi_floppy.sv rtl/iivi_floppy.sv rtl/se30_floppy/*.v
+vvp scratch/iivi-floppy.vvp
 ```
 
 See [CLAUDE.md](CLAUDE.md) and the `docs/` directory for architecture notes and the

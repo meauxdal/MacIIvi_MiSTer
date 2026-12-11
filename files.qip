@@ -18,6 +18,14 @@ set_global_assignment -name VERILOG_FILE rtl/scc.v
 set_global_assignment -name VERILOG_FILE rtl/uart/txuart.v
 set_global_assignment -name VERILOG_FILE rtl/uart/rxuart.v
 set_global_assignment -name VERILOG_FILE rtl/swim.v
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/iivi_floppy.sv
+set_global_assignment -name VERILOG_FILE rtl/se30_floppy/se30_swim.v
+set_global_assignment -name VERILOG_FILE rtl/se30_floppy/se30_fdhd.v
+set_global_assignment -name VERILOG_FILE rtl/se30_floppy/se30_flp_loader.v
+set_global_assignment -name VERILOG_FILE rtl/se30_floppy/se30_flp_encoder.v
+set_global_assignment -name VERILOG_FILE rtl/se30_floppy/se30_flp_decoder.v
+set_global_assignment -name VERILOG_FILE rtl/se30_floppy/se30_flp_sdwriter.v
+set_global_assignment -name VERILOG_FILE rtl/se30_floppy/se30_flp_dkmux.v
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/via6522.sv
 set_global_assignment -name VERILOG_FILE rtl/addrDecoder.v
 set_global_assignment -name VERILOG_FILE rtl/addrController_top.v

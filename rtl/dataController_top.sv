@@ -53,6 +53,10 @@ module dataController_top(
 	output [31:0] dbg_ring1,  // disk-1 read-ring bookkeeping (anchor feed)
 	input selectSCC,
 	input selectIWM,
+`ifdef IIVI_WRITABLE_FLOPPY
+	input [7:0] ext_swim_data,
+	output ext_swim_head,
+`endif
 	input selectVIA,
 	input _cpuVMA,
 	
@@ -1103,6 +1107,17 @@ module dataController_top(
 	// gets the same chip-level reset. Media/mount state lives in floppy.v
 	// and the top-level latches, NOT here — the disk-swap protocol is
 	// untouched.
+`ifdef IIVI_WRITABLE_FLOPPY
+	assign swimDataOut = {ext_swim_data, 8'hBE};
+	assign ext_swim_head = SEL;
+	assign {diskEject, diskMotor, diskAct, dskReadAddrInt, dskReadAddrExt} = '0;
+	assign {dbg_ism_flpe, dbg_flp_byte_cnt, dbg_flp_miss_cnt, dbg_flp_disk_data,
+	        dbg_flp_track, dbg_flp_side, dbg_flp_step_cnt, dbg_iwm_latch,
+	        dbg_flp_byte_stb, dbg_flp_raw, dbg_flp_gcr_addr, dbg_ism_verdict,
+	        dbg_ism_unrlatch, dbg_ism_scan, dbg_mfm_stall, dbg_ism_state,
+	        dbg_flp_strb_cnt, dbg_flp_strb_en_cnt, dbg_flp_strb_last,
+	        dbg_flp_rej_step, dbg_flp_status, dbg_flp_media} = '0;
+`else
 	swim sw(
 		.clk(clk32),
 		.cep(clk8_en_p),
@@ -1155,6 +1170,7 @@ module dataController_top(
 		.dbg_flp_status(dbg_flp_status),
 		.dbg_flp_media(dbg_flp_media)
 	);
+`endif
 
 	// SCC
 	scc s(
