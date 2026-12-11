@@ -92,6 +92,9 @@ module dataController_top(
 
 	// RTC
 	input [32:0] timestamp,
+	input        egret_rom_wr,
+	input [11:0] egret_rom_waddr,
+	input [15:0] egret_rom_wdata,
 
 	// video:
 	input _hblank,
@@ -909,6 +912,11 @@ module dataController_top(
 
 		// RTC timestamp initialization
 		.timestamp      (timestamp),
+`ifndef EGRET_BEHAVIORAL
+		.rom_wr         (egret_rom_wr),
+		.rom_waddr      (egret_rom_waddr),
+		.rom_wdata      (egret_rom_wdata),
+`endif
 
 		// VIA Port B connections (Mac LC V8 protocol)
 		// TIP: Latch the value when VIA drives PB5 as output

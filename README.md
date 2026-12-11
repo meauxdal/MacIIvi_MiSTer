@@ -43,7 +43,7 @@ does this core.
 ## Usage
 
 1. Copy the `*.rbf` to the root of your MiSTer SD card.
-2. Place the 1 MB Mac IIvi ROM as `boot0.rom` in the `MacIIvi` folder.
+2. Copy the three [ROM files](#rom) from [releases](releases) to `games/MacIIvi`.
 3. Place a bootable SCSI hard-disk image (`.vhd` / `.img` / `.hda`) in the `MacIIvi` folder.
 4. Optional: put files to share with the Mac in `games/MacIIvi/shared` — see
    [File transfer](#file-transfer-bluescsi-toolbox).
@@ -52,9 +52,15 @@ Open the on-screen display with **F12** to mount images and change options.
 
 ## ROM
 
-The core requires the 1 MB Macintosh IIvx/IIvi/Performa 600 ROM (checksum `$4957EB49`,
-CRC32 `61BE06E5`), placed as `boot0.rom`. The ROM is loaded into SDRAM at core start;
-changing it requires a reset/reload.
+MiSTer loads these three files when the core starts.
+
+| File | Image |
+|---|---|
+| `boot0.rom` | 1 MB Macintosh IIvx/IIvi/Performa 600 system ROM (checksum `$4957EB49`, CRC32 `61BE06E5`) |
+| `boot1.rom` | 32 KB Macintosh Display Card 8•24 declaration ROM (341-0868) |
+| `boot2.rom` | 4,352-byte Egret firmware (341S0851) |
+
+Reload the core after adding or replacing a ROM. Use `boot1.rom` and `boot2.rom` with builds that support separate ROMs. Keep them out of the boot folder when running older RBFs from this repository.
 
 ## SCSI bus layout
 
@@ -330,7 +336,7 @@ Please be aware this core was developed with heavy use of AI tooling, including 
 
 ## MAME Sourced Components
 - SCSI subsystem
-- EGRET (this core does use the original EGRET firmware which is baked into core) this includes ADB connectivity
+- Egret, including ADB connectivity
 - Floppy (SWIM)
 - CD-ROM & CD-ROM Audio
 - VASP (video/glue subsystem)

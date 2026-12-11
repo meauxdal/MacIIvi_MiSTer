@@ -161,16 +161,22 @@ module emu
 	always @(posedge clk_sys) pll_locked_sync <= {pll_locked_sync[0], pll_locked};
 	wire pll_locked_s = pll_locked_sync[1];
 
-	// Hold the machine in reset from FPGA config until the framework has
-	// streamed boot0.rom (dio_index 0) into SDRAM. Without this latch the 68k
-	// runs through the 100+ ms gap between PLL lock and the start of the ROM
-	// download, executing whatever the PREVIOUS core left in SDRAM at the ROM
-	// window — per-load garbage that can poke any peripheral (and HPS-side
-	// block-device state) before the real boot. Symptom: cold loads sometimes
-	// misbehave (weird boot chime) unless a different core is loaded first.
-	// Cleared only by reconfig; the ROM stays in SDRAM across warm resets.
+	// MiSTer Main sends bootN.rom at index N << 6.
+	wire boot0 = dio_index == 8'h00;
+	wire boot1 = dio_index == 8'h40;
+	wire boot2 = dio_index == 8'h80;
+	wire rom_download = dio_download && (boot0 || boot1 || boot2);
+	wire video_rom_wr = dio_download && boot1 && ioctl_write && ioctl_addr < 27'h8000;
+	wire egret_rom_wr = dio_download && boot2 && ioctl_write && ioctl_addr < 27'h1100;
+	reg video_rom_loaded = 1'b0;
+	reg egret_rom_loaded = 1'b0;
 	reg rom_loaded = 1'b0;
-	always @(posedge clk_sys) if (dio_download && dio_index == 0) rom_loaded <= 1'b1;
+	always @(posedge clk_sys) begin
+		if (dio_download && boot0) rom_loaded <= 1'b1;
+		if (video_rom_wr && ioctl_addr == 27'h7FFE) video_rom_loaded <= 1'b1;
+		if (egret_rom_wr && ioctl_addr == 27'h10FE) egret_rom_loaded <= 1'b1;
+	end
+	wire roms_ready = rom_loaded && video_rom_loaded && egret_rom_loaded;
 
 	localparam [1:0] status_cpu = 2'b10; // TG68K CPU type: 2'b10 = 68030
 	reg       n_reset = 0;
@@ -186,14 +192,8 @@ module emu
 			// NOTE: Do NOT include ~_cpuReset_o here — the CPU executes the RESET
 			// instruction during boot to reset peripherals, which would cause an
 			// infinite reset loop if fed back to the system reset.
-			// Only the ROM download (index 0) holds the machine in reset: it loads
-			// boot0.rom into SDRAM before the CPU may run. Floppy mounts (index 1/2)
-			// stream into SDRAM on the separate `dioBusControl` slot while the CPU
-			// keeps running, so they must NOT reboot the core (hot-insert, like real
-			// hardware / lbmactwo). Gating on dio_index==0 fixes the insert-disk reboot.
-			// `!rom_loaded` extends the hold from config until that first ROM
-			// download begins (see the rom_loaded latch above).
-			if(~pll_locked_s || !rom_loaded || status[0] || buttons[1] || RESET || pram_force_reset || (dio_download && dio_index == 0)) begin
+			// Keep both CPUs in reset until the boot ROM downloads finish.
+			if(~pll_locked_s || !roms_ready || status[0] || buttons[1] || RESET || pram_force_reset || rom_download) begin
 				rst_cnt <= '1;
 				n_reset <= 0;
 			end
@@ -351,7 +351,7 @@ module emu
 	wire [24:0] ps2_mouse;
 	wire        capslock;
 
-	wire [24:0] ioctl_addr;
+	wire [26:0] ioctl_addr;
 	wire [15:0] ioctl_data;
 
 	wire [32:0] TIMESTAMP;
@@ -1756,9 +1756,8 @@ module emu
 		.vram_scan_addr(mdc_vram_scan_addr),
 		.vram_scan_rd(mdc_vram_scan_rd),
 		.vram_scan_data(mdc_vram_scan_data),
-		// declaration ROM is $readmemh-baked; no download path
-		.ioctl_wr(1'b0), .ioctl_addr(25'd0), .ioctl_data(16'd0),
-		.ioctl_download(1'b0), .ioctl_index(8'd0),
+		.rom_wr(video_rom_wr), .rom_waddr(ioctl_addr[14:1]),
+		.rom_wdata({ioctl_data[7:0], ioctl_data[15:8]}),
 		.overlay_en(1'b0),
 		.monochrome(1'b0),
 		.monitor_512(cfg[10]),      // shares the OSD Monitor option
@@ -1838,12 +1837,11 @@ module emu
 	// cold-boot reset itself is skipped. reset_src bit = that source demanding
 	// reset at the _cpuReset falling edge:
 	//   [7]=egret_reset_680x0 (Egret firmware — prime suspect)
-	//   [6]=~pll_locked_s [5]=~rom_loaded [4]=status[0](OSD) [3]=buttons[1]
-	//   [2]=pram_force_reset [1]=RESET [0]=ROM-download(index0)
+	//   [6]=~pll_locked_s [5]=~roms_ready [4]=status[0](OSD) [3]=buttons[1]
+	//   [2]=pram_force_reset [1]=RESET [0]=rom_download
 	// first_src==0x80 ⟹ the Egret rebooted it; any [6:0] bit ⟹ a system reset.
-	wire [7:0] reset_src = { egret_reset_680x0_w, ~pll_locked_s, ~rom_loaded,
-	                         status[0], buttons[1], pram_force_reset, RESET,
-	                         (dio_download && dio_index == 0) };
+	wire [7:0] reset_src = { egret_reset_680x0_w, ~pll_locked_s, ~roms_ready,
+	                         status[0], buttons[1], pram_force_reset, RESET, rom_download };
 	reg        prst_armed     = 1'b0;
 	reg        cpuReset_d_p   = 1'b1;
 	reg [7:0]  reboot_cnt     = 8'd0;
@@ -2275,6 +2273,8 @@ module emu
 
 		// rtc unix ticks
 		.timestamp(TIMESTAMP),
+		.egret_rom_wr(egret_rom_wr), .egret_rom_waddr(ioctl_addr[12:1]),
+		.egret_rom_wdata({ioctl_data[7:0], ioctl_data[15:8]}),
 
 		// video
 		._hblank(~v8_hblank_s),
@@ -2422,8 +2422,7 @@ module emu
 
 	//////////////////////// DOWNLOADING ///////////////////////////
 
-	// Download handler: ROM (boot0.rom, 512KB) and floppy disk images
-	// MiSTer loads boot0.rom with ioctl_index=0, F1/F2 mounts use index 1/2
+	// SDRAM downloads: boot0.rom and legacy F1 floppy images.
 	wire dio_download;
 	wire [23:0] dio_addr = ioctl_addr[24:1];  // word address from byte address
 	wire  [7:0] dio_index;
@@ -2551,13 +2550,10 @@ module emu
 
 	always @(posedge clk_sys) begin
 		reg old_cyc = 0;
-		if(ioctl_write) begin
-			dio_floppy_oob <= (dio_index[5:0] == 6'd1) && |dio_addr[23:21];
+		if(dio_download && ioctl_write && (boot0 || dio_menu == 6'd1)) begin
+			dio_floppy_oob <= (dio_menu == 6'd1) && |ioctl_addr[26:22];
 			dio_data <= {ioctl_data[7:0], ioctl_data[15:8]};
-			case (dio_index[1:0])
-				2'b01:   dio_a <= 26'h0180000 + {5'b0, dio_addr[20:0]};  // Floppy
-				default: dio_a <= {7'b0, dio_addr[18:0]};           // ROM (1MB) at $000000 (must match addrController rom_sdram_word)
-			endcase
+			dio_a <= boot0 ? {7'b0, dio_addr[18:0]} : 26'h0180000 + {5'b0, dio_addr[20:0]};
 			ioctl_wait <= 1;
 		end
 

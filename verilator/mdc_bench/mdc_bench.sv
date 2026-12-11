@@ -13,6 +13,9 @@ module mdc_bench;
     always #15 clk = ~clk;   // ~32.5MHz-ish; exact rate irrelevant here
 
     reg reset = 1;
+    reg rom_wr = 0;
+    reg [13:0] rom_waddr = 0;
+    reg [15:0] rom_wdata = 0;
 
     // CPU-side signals
     reg  [31:0] addr = 0;
@@ -52,8 +55,7 @@ module mdc_bench;
         .ext_ready(ext_ready),
         .vram_scan_addr(vram_scan_addr), .vram_scan_rd(vram_scan_rd),
         .vram_scan_data(vram_scan_data),
-        .ioctl_wr(1'b0), .ioctl_addr(25'd0), .ioctl_data(16'd0),
-        .ioctl_download(1'b0), .ioctl_index(8'd0),
+        .rom_wr(rom_wr), .rom_waddr(rom_waddr), .rom_wdata(rom_wdata),
         .overlay_en(1'b0), .monochrome(1'b0), .monitor_512(1'b0),
         .ce_pixel(),
         .dbg_video_en(), .dbg_vram_wr_cnt(), .dbg_vram_fetch_cnt(),
@@ -163,7 +165,20 @@ module mdc_bench;
     endtask
 
     initial begin
-        repeat (8) @(negedge clk);
+        integer fd;
+        reg [15:0] image [0:16383];
+        fd = $fopen("../releases/boot1.rom", "rb");
+        if (fd == 0) $fatal(1, "Cannot open boot1.rom");
+        if ($fread(image, fd) != 32768) $fatal(1, "Incomplete boot1.rom");
+        $fclose(fd);
+        for (int i = 0; i < 16384; i++) begin
+            @(negedge clk);
+            rom_wr = 1;
+            rom_waddr = i[13:0];
+            rom_wdata = image[i];
+        end
+        @(negedge clk);
+        rom_wr = 0;
         reset = 0;
         repeat (8) @(negedge clk);
 
@@ -216,8 +231,8 @@ module mdc_bench;
                     end
                 end
             end
-            if (errors == 0) $display("SWEEP PASS: all 32768 lane-3 bytes correct (word+byte access)");
-            else $display("SWEEP: %0d ERRORS", errors);
+            if (errors) $fatal(1, "Declaration ROM: %0d errors", errors);
+            $display("SWEEP PASS: all 32768 lane-3 bytes correct (word+byte access)");
         end
 
         // ---- PrimaryInit smoke — the exact hardware conversation the card's

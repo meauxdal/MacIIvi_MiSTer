@@ -15,6 +15,9 @@ module egret_wrapper (
 
     // RTC timestamp initialization (Unix time)
     input  wire [32:0] timestamp,
+    input  wire        rom_wr,
+    input  wire [11:0] rom_waddr,
+    input  wire [15:0] rom_wdata,
 
     // Direct VIA Port B connections
     input  wire        via_tip,          // VIA Port B bit 5 - Transaction In Progress (active low)
@@ -143,24 +146,21 @@ reg  [7:0] pc_out;  // 8 bits for port test (only lower 4 bits used for actual I
 reg  [7:0] ram_dout;
 
 // ROM
-reg  [7:0] rom[0:8191];  // 2^13 to match 13-bit rom_addr width (only 4352 bytes used)
-reg  [7:0] rom_dout;
+(* ramstyle = "M10K, no_rw_check" *) reg [15:0] rom [0:ROM_SIZE/2-1];
+reg [15:0] rom_word;
 
 // PRAM storage (256 bytes loaded from disk)
 (* ramstyle = "MLAB, no_rw_check" *) reg  [7:0] pram[0:255];
 reg        pram_loaded;
 reg        pc_bit3_prev;        // (legacy; PC3 edge no longer gates the boot-copy)
 
-// Initialize ROM and PRAM from hex files
+// Initialize PRAM and internal RAM.
 integer init_i;
 initial begin
 `ifdef SIMULATION
-    $readmemh("../rtl/egret/egret_rom.hex", rom);
-    $display("EGRET ROM: Loaded %0d bytes from ../rtl/egret/egret_rom.hex", ROM_SIZE);
     $readmemh("../rtl/egret/egret.pram", pram);
     $display("EGRET PRAM: Loaded 256 bytes from ../rtl/egret/egret.pram");
 `else
-    $readmemh("rtl/egret/egret_rom.hex", rom);
     $readmemh("rtl/egret/egret.pram", pram);
 `endif
 
@@ -889,29 +889,22 @@ always @(posedge clk) begin
 end
 `endif
 
-// ============================================================================
-// ROM (4KB at 0x0F00-0x1FFF for M68HC05E1)
-// ============================================================================
-// CRITICAL: Make ROM read combinational (not registered) so data is available same cycle
-always @(*) begin
-    if (rom_cs) begin
-        rom_dout = rom[rom_addr];
-    end else begin
-        rom_dout = 8'hFF;
-    end
-end
-
 `ifdef SIMULATION
-// Debug ROM reads (commented out - enable if needed for debugging)
-/*
-always @(posedge clk) begin
-    if (rom_cs && cycle_count < 20) begin
-        $display("EGRET_ROM_READ[%0d]: addr=%04x rom_addr=%03x data=%02x rom_cs=%b", 
-                 cycle_count, cpu_addr, rom_addr, rom[rom_addr], rom_cs);
-    end
+initial begin
+    integer fd;
+    fd = $fopen("../releases/boot2.rom", "rb");
+    if (fd == 0) $fatal(1, "Cannot open boot2.rom");
+    if ($fread(rom, fd) != ROM_SIZE) $fatal(1, "Incomplete boot2.rom");
+    $fclose(fd);
 end
-*/
 `endif
+
+// The HC05 samples every eight clocks, leaving time for a synchronous read.
+always @(posedge clk) begin
+    if (rom_wr) rom[rom_waddr] <= rom_wdata;
+    if (rom_cs) rom_word <= rom[rom_addr[12:1]];
+end
+wire [7:0] rom_dout = rom_addr[0] ? rom_word[7:0] : rom_word[15:8];
 
 // ============================================================================
 // CPU data input mux

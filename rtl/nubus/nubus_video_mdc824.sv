@@ -83,12 +83,10 @@ module nubus_video_mdc824 #(
     output            vram_scan_rd,
     input      [15:0] vram_scan_data,
 
-    // IOCTL Interface for ROM Download
-    input        ioctl_wr,
-    input [24:0] ioctl_addr,
-    input [15:0] ioctl_data,
-    input        ioctl_download,
-    input [7:0]  ioctl_index,
+    // Declaration ROM download
+    input        rom_wr,
+    input [13:0] rom_waddr,
+    input [15:0] rom_wdata,
 
     // Overlay control (MiSTer OSD)
     input        overlay_en,
@@ -152,8 +150,6 @@ module nubus_video_mdc824 #(
     // Declaration ROM — 32 KB, byte lane 3, NOT inverted.
     //   ROM byte index = local_addr[16:2]  (one byte per NuBus longword)
     //   responds only when local_addr[1:0]==2'b11 (lane 3)
-    // boot2.hex = releases/341-0868.BIN as 16384 big-endian 16-bit word tokens
-    //   (xxd -p -c 2 releases/341-0868.BIN > boot2.hex)
     //
     // Stored 16-bit-wide (NOT byte-wide) so the block has a SINGLE write port and
     // infers cleanly as M10K.  A byte-wide array with the 2-byte-per-ioctl-word
@@ -164,20 +160,22 @@ module nubus_video_mdc824 #(
     //   word index = local_addr[16:3]; byte within word = local_addr[2]
     //   big-endian file -> even byte index (addr[2]==0) = high byte [15:8].
     // ========================================================================
-    (* ramstyle = "M10K" *) reg [15:0] rom [0:16383];
-    // MacIIvi repo path: the 341-0868 declaration ROM lives at
-    // rtl/nubus/mdc824_rom.hex (byte-verified against ../mdc824.rom).
-    // The sim runs with CWD = a direct child of the repo root (verilator/
-    // or a sim*run/ dir); Quartus resolves relative to the project root.
+    (* ramstyle = "M10K, no_rw_check" *) reg [15:0] rom [0:16383];
 `ifdef SIMULATION
-    initial $readmemh("../rtl/nubus/mdc824_rom.hex", rom);
-`else
-    initial $readmemh("rtl/nubus/mdc824_rom.hex", rom);
+    initial begin
+        integer fd;
+        fd = $fopen("../releases/boot1.rom", "rb");
+        if (fd == 0) $fatal(1, "Cannot open boot1.rom");
+        if ($fread(rom, fd) != 32768) $fatal(1, "Incomplete boot1.rom");
+        $fclose(fd);
+    end
 `endif
 
     reg [15:0] rom_word;
-    always @(posedge clk)
+    always @(posedge clk) begin
+        if (rom_wr) rom[rom_waddr] <= rom_wdata;
         rom_word <= rom[local_addr[16:3]];
+    end
     wire [7:0] rom_rdata = local_addr[2] ? rom_word[7:0] : rom_word[15:8];
 
     // Lane-3 byte visibility on the 16-bit bus: the byte at longword offset
@@ -190,15 +188,6 @@ module nubus_video_mdc824 #(
     // (2026-07-11; mdc_bench word-read case). D[15:8] (byte 2, lane 2) is
     // always open ($FF) on this lane-3 card.
     wire rom_lane_valid = local_addr[1] && uds_lds[0];
-
-    // Declaration ROM is baked into the bitstream via $readmemh("boot2.hex")
-    // above; no runtime download path is provided. (Previously this listened
-    // for ioctl_index==8'd1 as a "sim convenience", but the F1 floppy mount
-    // now also arrives at ioctl_index=1 per MiSTer hps_io's F<N> convention.
-    // Routing the 800K floppy stream into the 32K decl ROM wrapped 25× and
-    // corrupted the slot-manager declaration, hanging Mac OS on the "Welcome
-    // to Macintosh" splash. Sim should bake the ROM the same way real
-    // hardware does.)
 
     // ========================================================================
     // Registers
