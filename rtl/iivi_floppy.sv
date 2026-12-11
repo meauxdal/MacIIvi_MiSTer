@@ -28,6 +28,7 @@ module iivi_floppy #(
     input img_mounted,
     input [63:0] img_size,
     input img_readonly,
+    input floppy_lock,
     output [31:0] sd_lba,
     output sd_rd,
     output sd_wr,
@@ -128,7 +129,8 @@ module iivi_floppy #(
     se30_flp_loader #(.BASE(BASE), .ENABLE_MOOF(ENABLE_MOOF)) loader (
         .clk(clk), .reset_n(media_reset_n),
         .img_mounted(block_mount), .img_size(legacy_start ? 64'd0 : img_size),
-        .img_readonly(img_readonly), .sd_lba(rd_lba), .sd_rd(sd_rd), .sd_ack(sd_ack),
+        .img_readonly(img_readonly || floppy_lock),
+        .sd_lba(rd_lba), .sd_rd(sd_rd), .sd_ack(sd_ack),
         .sd_buff_addr(sd_buff_addr), .sd_buff_dout(sd_buff_dout), .sd_buff_wr(sd_buff_wr),
         .mem_req(ld_req), .mem_addr(ld_addr), .mem_wdata(ld_data), .mem_ack(ld_ack),
         .eject(eject && !legacy_selected), .mac_reset_n(mac_reset_n),

@@ -14,6 +14,7 @@ module tb_iivi_floppy #(parameter ENABLE_MOOF = 1);
     wire [7:0] swim_rdata;
     reg legacy_download = 0, legacy_in = 0, legacy_dc42 = 0;
     reg mounted = 0;
+    reg host_readonly = 0, floppy_lock = 0;
     reg [63:0] size = 0;
     wire [31:0] sd_lba;
     wire sd_rd, sd_wr, mem_req, mem_we;
@@ -33,7 +34,8 @@ module tb_iivi_floppy #(parameter ENABLE_MOOF = 1);
         .legacy_ds(1'b0), .legacy_mfm(1'b0), .legacy_hd(1'b0),
         .legacy_dc42(legacy_dc42), .legacy_tags(1'b0),
         .legacy_moof_bytes(23'd0), .legacy_moof_ticks(8'd0),
-        .img_mounted(mounted), .img_size(size), .img_readonly(1'b1),
+        .img_mounted(mounted), .img_size(size), .img_readonly(host_readonly),
+        .floppy_lock(floppy_lock),
         .sd_lba(sd_lba), .sd_rd(sd_rd), .sd_wr(sd_wr), .sd_ack(sd_ack),
         .sd_buff_addr(sd_addr), .sd_buff_dout(sd_data), .sd_buff_wr(sd_buff_wr),
         .sd_buff_din(), .mem_req(mem_req), .mem_we(mem_we), .mem_addr(mem_addr),
@@ -55,7 +57,7 @@ module tb_iivi_floppy #(parameter ENABLE_MOOF = 1);
             if (mem_we) disk[mem_addr - BASE] <= mem_wdata;
             else mem_rdata <= disk[mem_addr - BASE];
         end
-        if (sd_wr) $fatal(1, "write to read-only media");
+        if (sd_wr) $fatal(1, "unexpected write during read test");
     end
 
     always begin : card
@@ -142,7 +144,9 @@ module tb_iivi_floppy #(parameter ENABLE_MOOF = 1);
 
         prepare_image(0);
         block_mount(409600);
+        floppy_lock = 1;
         wait (uut.trk_valid);
+        if (uut.write_ok !== 1'b1) $fatal(1, "lock changed an inserted writable disk");
         for (integer i = 0; i < WORDS; i++)
             if (disk[i] !== payload(i)) $fatal(1, "raw word %d", i);
         for (integer i = 0; i < CELLS; i++) begin
@@ -154,15 +158,24 @@ module tb_iivi_floppy #(parameter ENABLE_MOOF = 1);
         wait (!uut.trk_valid);
         prepare_image(1);
         block_mount(409684);
+        floppy_lock = 0;
         compare_track();
+        if (uut.write_ok !== 1'b0) $fatal(1, "unlock changed an inserted protected disk");
         for (integer i = 0; i < WORDS; i++)
             if (disk[i] !== payload(i)) $fatal(1, "DiskCopy word %d", i);
 
         legacy_mount(0);
         compare_track();
+        if (uut.write_ok !== 1'b0) $fatal(1, "legacy F1 disk was writable");
         legacy_mount(1);
         compare_track();
-        $display("PASS: raw and DC42 block and F1 reads, VASP ISM select and R/W");
+
+        host_readonly = 1;
+        block_mount(409684);
+        host_readonly = 0;
+        wait (sd_rd);
+        if (uut.write_ok !== 1'b0) $fatal(1, "host read-only flag was not latched");
+        $display("PASS: raw and DC42 reads, VASP ISM select and R/W, mount-time write protection");
         $finish;
     end
 

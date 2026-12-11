@@ -186,19 +186,14 @@ this step goes away.
 
 ## Floppy disk support
 
-MOOF bitstreams up to 4 MiB mount read-only. The supported geometries are 400 KB and 800 KB GCR and 1.44 MB HD MFM.
+The IIvi has a single internal SuperDrive. Set **Floppy Write Protect** before
+selecting an image in **Floppy**. The setting is latched for that insertion.
+Host read-only images and write-protected MOOFs also mount locked. Eject from
+the guest before switching images so DiskCopy checksums can be flushed.
 
-**Floppy reading works** — 800 KB GCR and 1.44 MB MFM.
-Mount images through the OSD's **"Mount Floppy"** slot. Disks are **read-only** for now:
-they mount write-protected, exactly like a locked physical floppy.
-
-The IIvi has a single internal SuperDrive. The experimental SE/30 floppy port
-adds **Floppy (writable)** on MiSTer slot 6 for that same drive. Enable
-`IIVI_WRITABLE_FLOPPY` in `MacIIvi.qsf` to build it. The original **Floppy**
-entry still loads read-only media. Eject from the guest before switching images
-so DiskCopy checksums can be flushed. The writable path supports raw, DiskCopy,
-and MOOF images. Define `IIVI_NO_MOOF` with this build to omit MOOF and reduce
-the track buffer.
+`IIVI_WRITABLE_FLOPPY` in `MacIIvi.qsf` enables the slot 6 drive. Builds without
+it use the legacy read-only loader. Define `IIVI_NO_MOOF` to omit MOOF and reduce
+the track buffer in the writable build.
 
 The port uses Daniel Baum's SE/30 drive and controller with the floppy image
 code from `MacSE30_MiSTer_db0` at `d3f03a8`.

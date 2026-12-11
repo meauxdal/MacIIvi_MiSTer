@@ -68,18 +68,18 @@ module emu
 		// UART token: 57600/115200 for MidiLink+PPP, plus MIDI (31250); the
 		// MIDI mode gates the user-port MIDI-in merge below.
 		"MacIIvi;UART57600:115200,MIDI;",
-		// One floppy, like the real IIvi. Keep index F1: the mount latches
-		// key on dio_menu==1.
+`ifdef IIVI_WRITABLE_FLOPPY
+`ifdef IIVI_NO_MOOF
+		"S6,DSKIMGIMADC4,Floppy;",
+`else
+		"S6,DSKIMGIMADC4MO*,Floppy;",
+`endif
+		"OJ,Floppy Write Protect,Off,On;",
+`else
 `ifdef IIVI_NO_MOOF
 		"F1,DSKIMGIMADC4,Floppy;",
 `else
 		"F1,DSKIMGIMADC4MO*,Floppy;",
-`endif
-`ifdef IIVI_WRITABLE_FLOPPY
-`ifdef IIVI_NO_MOOF
-		"SC6,DSKIMGIMADC4,Floppy (writable);",
-`else
-		"SC6,DSKIMGIMADC4MO*,Floppy (writable);",
 `endif
 `endif
 		"SC0,IMGVHDHDA,SCSI disk (ID 0);",
@@ -2629,7 +2629,7 @@ module emu
 		.legacy_dc42(dsk_int_dc42), .legacy_tags(dsk_int_tags),
 		.legacy_moof_bytes(dsk_int_moof_bytes), .legacy_moof_ticks(moof_ticks),
 		.img_mounted(img_mounted[VD_FLOPPY]), .img_size(img_size),
-		.img_readonly(img_readonly),
+		.img_readonly(img_readonly), .floppy_lock(status[19]),
 		.sd_lba(sd_lba[VD_FLOPPY]), .sd_rd(sd_rd[VD_FLOPPY]), .sd_wr(sd_wr[VD_FLOPPY]),
 		.sd_ack(sd_ack[VD_FLOPPY]), .sd_buff_addr(sd_buff_addr[7:0]),
 		.sd_buff_dout(sd_buff_dout), .sd_buff_wr(sd_buff_wr), .sd_buff_din(sd_buff_din[VD_FLOPPY]),
