@@ -12,9 +12,20 @@ Target a third model in the MacIIvi core using the shared stock `boot0.rom` and 
 
 Run `quartus_sta -t scripts/check_iivx_timing.tcl` on an existing fit. Inspect `scratch/iivx-sta/ends.txt` for negative setup slack and the detailed reports for path logic. A successful exit means the reports ran.
 
-On the Dec 12 seed-5 fit, 1,875 endpoints missed 30.763 ns at the slow corner. The worst path ran from `micro_state.pmove_decode` through PMMU readback and ALU shift logic to `regfile_shadow[2][29]` (-11.745 ns). The shadow captures only on `decodeOPC`. Entering a simple PMOVE can leave an internal beat on the next edge, but that alone does not prove a shadow write.
+Dec 12 seed-5 slow corner, 30.763 ns period. Slack in ns from opcode registers. The last row uses a separate run with `no_loop` appended to the command. Exclusions expose alternate paths only.
 
-Two instruction-cache hits can keep `s_state=0` across phi1 and phi2. With turbo enabled, no pending fill or walker stall, and completed words passing `clkena_lw`, an opcode launch and the following decode can be one clock apart. The worst opcode paths to `exec`, `opcode` enable and `decodeOPC` (-3.498, -3.496 and -1.258 ns) all traverse PMMU readback and `set_Z_error`. Stable RTL selects PMMU data for a current or upcoming PMOVE transfer, while only `div2` tests for zero. Check alternate paths and the reported `exec~6` / `Selector120~0` combinational loop before granting any exception.
+| Excluded nets | Failing endpoints | Worst slack | To exec | To opcode | To decodeOPC |
+|---|---:|---:|---:|---:|---:|
+| None | 1875 | -11.745 | -3.498 | -3.496 | -1.258 |
+| PMMU reg_rdat (115) | 1738 | -9.753 | -2.118 | -2.116 | +0.122 |
+| Above plus set_Z_error (2) | 1738 | -9.753 | -1.990 | -1.988 | +0.250 |
+| Feedback LUTs only (2) | 1851 | -11.745 | -2.824 | -2.822 | -0.584 |
+
+The worst path runs from `micro_state.pmove_decode` to `regfile_shadow[2][29]`. Entry requires a non-idle next state, which prevents `setopcode`. On exit, the current PMOVE decode state also prevents it. Both edges clear `decodeOPC` on `clkena_lw`, blocking shadow capture on the following edge. This argument does not cover ordinary register writes or the alternate worst source `exec[88]` (opcEXTB).
+
+Consecutive cache hits can advance opcode and decode one clock apart. The worst opcode paths traverse PMMU readback and `set_Z_error`. Stable RTL selects PMMU data for a current or upcoming PMOVE transfer, while only `div2` tests for zero. Even excluding both leaves a path through PMMU selection and ALU trap logic.
+
+The `exec~6` / `Selector120~0` loop feeds back through `pmmu_dn_read_wait`, `exec[89]` (pmmu_rd) and PMOVE controls. In that state `set_exec(pmmu_rd)` tests itself before asserting itself. Dn reads already launch `set(pmmu_rd)` into registered `exec`. Test retirement using the registered bit alone, including memory transfers and non-read PMMU operations sharing the wait state, before refitting.
 
 ## 2. Trace model detection and bring up the 68882
 
