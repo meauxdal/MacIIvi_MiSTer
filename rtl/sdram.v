@@ -268,7 +268,8 @@ generate if (CARD_CACHE) begin : cache
 	wire filling = scan_busy && burst_card && scan_cycle >= STATE_BURST_READ;
 	wire writing = t == STATE_CMD_CONT && card_slot && we_latch;
 
-	for (genvar way = 0; way < 4; way = way + 1) begin : line
+	genvar way;
+	for (way = 0; way < 4; way = way + 1) begin : line
 		assign hit[way] = tag[way] == card_addr[25:3] &&
 		                  (valid[way] || (scan_busy && burst_card && fill_way == way &&
 		                                  filled_words[card_addr[2:0]]));

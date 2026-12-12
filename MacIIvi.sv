@@ -838,9 +838,9 @@ module emu
 	                               + {{2{cd_snd_r[15]}}, cd_snd_r}
 	                               + (mt32_use ? {{2{mt32_i2s_r[15]}}, mt32_i2s_r} : 18'sd0);
 	assign AUDIO_L = (audio_mix_l > 18'sd32767)  ? 16'sd32767 :
-	                 (audio_mix_l < -18'sd32768) ? -16'sd32768 : audio_mix_l[15:0];
+	                 (audio_mix_l < -18'sd32768) ? 16'h8000 : audio_mix_l[15:0];
 	assign AUDIO_R = (audio_mix_r > 18'sd32767)  ? 16'sd32767 :
-	                 (audio_mix_r < -18'sd32768) ? -16'sd32768 : audio_mix_r[15:0];
+	                 (audio_mix_r < -18'sd32768) ? 16'h8000 : audio_mix_r[15:0];
 	assign AUDIO_S = 1;
 	assign AUDIO_MIX = 0;
 
