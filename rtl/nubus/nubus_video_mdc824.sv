@@ -35,7 +35,8 @@ module nubus_video_mdc824 #(
     // TOTAL_WORDS) are the COLD TAIL: CPU-accessible via the ext_* port
     // (SDRAM window at word $100000), never scanned out. The visible
     // framebuffer (8bpp @ 640x480 = 300KB) always fits the BRAM portion.
-    parameter integer TOTAL_WORDS = 524288  // 1MB — the real card's default config
+    parameter integer TOTAL_WORDS = 524288,
+    parameter SDRAM_VRAM = 0
 ) (
     input clk,
     input reset,
@@ -75,6 +76,7 @@ module nubus_video_mdc824 #(
     // vram_dout for write data. ext_word = vram_addr[19:0] (card word).
     output ext_rd,
     output ext_wr,
+    output [1:0] ext_ds,
     input [15:0] ext_din,
     input ext_ready,
 
@@ -82,6 +84,17 @@ module nubus_video_mdc824 #(
     output     [24:0] vram_scan_addr,
     output            vram_scan_rd,
     input      [15:0] vram_scan_data,
+
+    input             clk_mem,
+    input             scan_reset,
+    output            scan_valid,
+    output            scan_urgent,
+    output     [25:0] scan_addr,
+    input             scan_ready,
+    input             scan_beat_valid,
+    input      [15:0] scan_data,
+    input             scan_done,
+    output     [15:0] scan_misses,
 
     // Declaration ROM download
     input        rom_wr,
@@ -349,6 +362,38 @@ module nubus_video_mdc824 #(
     assign vram_scan_addr = VRAM_BASE + {1'b0, fetch_word_addr};
     assign vram_scan_rd   = clk_video_en;
 
+    wire [15:0] pixel_word;
+    wire scan_pixel_valid;
+    generate if (SDRAM_VRAM) begin : sdram_scan
+        wire [10:0] next_row = v_cnt >= v_total - 11'd1 ? 11'd0 : v_cnt + 11'd1;
+        wire [25:0] row_word = {2'b00, base_bytes[24:1]} +
+                               next_row * {13'd0, stride_bytes[13:1]};
+        wire [8:0] visible_words = (mode == 2'd0) ? h_res[10:4] :
+                                   (mode == 2'd1) ? h_res[10:3] :
+                                   (mode == 2'd2) ? h_res[10:2] : h_res[9:1];
+        wire [25:0] remaining = (row_word < TOTAL_WORDS) ? TOTAL_WORDS - row_word : 26'd0;
+        wire [8:0] line_words = (remaining < visible_words) ? remaining[8:0] : visible_words;
+        wire [34:0] geometry = {monitor_512, mode, base_reg[19:0], stride_reg[11:0]};
+
+        mdc_vram_scan line_buffer (
+            .clk(clk), .reset(reset), .clk_mem(clk_mem), .scan_reset(scan_reset),
+            .line_request(clk_video_en && h_cnt == 0 && next_row < v_res),
+            .line_end(clk_video_en && h_cnt >= h_total - 11'd1),
+            .line_visible(next_row < v_res), .line_row(next_row),
+            .line_word(row_word[17:0]), .line_words(line_words),
+            .geometry(geometry), .monitor_512(monitor_512),
+            .pixel_en(clk_video_en), .pixel_index(h_byte[9:1]),
+            .pixel_word(pixel_word), .pixel_valid(scan_pixel_valid), .misses(scan_misses),
+            .scan_valid(scan_valid), .scan_urgent(scan_urgent), .scan_addr(scan_addr),
+            .scan_ready(scan_ready), .scan_beat_valid(scan_beat_valid),
+            .scan_data(scan_data), .scan_done(scan_done)
+        );
+    end else begin : bram_scan
+        assign pixel_word = vram_scan_data;
+        assign scan_pixel_valid = 1'b1;
+        assign {scan_valid, scan_urgent, scan_addr, scan_misses} = 44'd0;
+    end endgenerate
+
     // ========================================================================
     // SDRAM/BRAM state machine — CPU access only (scanout uses port B)
     // ========================================================================
@@ -378,6 +423,7 @@ module nubus_video_mdc824 #(
     assign vram_wr = port_wr_r & ~ext_sel_r;
     assign ext_rd  = port_rd_r &  ext_sel_r;
     assign ext_wr  = port_wr_r &  ext_sel_r;
+    assign ext_ds  = SDRAM_VRAM ? cpu_write_strobes : 2'b11;
     wire        port_ready = ext_sel_r ? ext_ready : vram_ready;
     wire [15:0] port_din   = ext_sel_r ? ext_din   : vram_din;
 
@@ -553,7 +599,7 @@ module nubus_video_mdc824 #(
                         // tail (ext port); beyond -> ack-and-drop as before.
                         if (!rw_n && addr_is_vram) begin
                             if (cpu_vram_word < TOTAL_WORDS) begin
-                                ext_sel_r <= (cpu_vram_word >= VRAM_WORDS);
+                                ext_sel_r <= SDRAM_VRAM || (cpu_vram_word >= VRAM_WORDS);
                                 vram_addr <= VRAM_BASE + {5'd0, cpu_vram_word};
                                 cpu_write_data <= data_in;
                                 cpu_write_strobes <= uds_lds;
@@ -572,7 +618,7 @@ module nubus_video_mdc824 #(
                                 // QuickDraw store (the dominant term of the
                                 // video-benchmark gap).
                                 ack_delay <= 3'd2;
-                                if (uds_lds == 2'b11) begin
+                                if (uds_lds == 2'b11 || (SDRAM_VRAM && uds_lds != 2'b00)) begin
                                     cpu_write_merged <= data_in;
                                     vram_dout <= data_in;
                                     state <= S_CPU_WRITE;
@@ -586,7 +632,7 @@ module nubus_video_mdc824 #(
                         // ---- VRAM read (raw) ----
                         else if (rw_n && addr_is_vram) begin
                             if (cpu_vram_word < TOTAL_WORDS) begin
-                                ext_sel_r <= (cpu_vram_word >= VRAM_WORDS);
+                                ext_sel_r <= SDRAM_VRAM || (cpu_vram_word >= VRAM_WORDS);
                                 vram_addr <= VRAM_BASE + {5'd0, cpu_vram_word};
                                 state <= S_CPU_READ;
                             end else begin
@@ -726,7 +772,7 @@ module nubus_video_mdc824 #(
     end
 
     // Big-endian: byte_sel=0 -> [15:8], byte_sel=1 -> [7:0]
-    wire [7:0] vram_byte = byte_sel_d ? vram_scan_data[7:0] : vram_scan_data[15:8];
+    wire [7:0] vram_byte = byte_sel_d ? pixel_word[7:0] : pixel_word[15:8];
 
     reg [7:0] pixel_idx;
     always @(*) begin
@@ -762,7 +808,7 @@ module nubus_video_mdc824 #(
         endcase
     end
 
-    wire pixel_valid = !blanking_d;
+    wire pixel_valid = !blanking_d && scan_pixel_valid;
     wire mono_mode = DEFAULT_MONOCHROME || monochrome || (mode == 2'd0);
     // 1bpp (and forced mono): bit clear -> light (0xEE), set -> dark (0x22).
     wire [7:0] mono_pixel = pixel_idx[0] ? 8'h22 : 8'hEE;
@@ -823,4 +869,135 @@ module nubus_video_mdc824 #(
         end
     end
 
+endmodule
+
+module mdc_vram_scan (
+    input clk, reset, clk_mem, scan_reset,
+    input line_request, line_end, line_visible,
+    input [10:0] line_row,
+    input [17:0] line_word,
+    input [8:0] line_words,
+    input [34:0] geometry,
+    input monitor_512,
+    input pixel_en,
+    input [8:0] pixel_index,
+    output reg [15:0] pixel_word,
+    output pixel_valid,
+    output reg [15:0] misses,
+    output scan_valid,
+    output scan_urgent,
+    output [25:0] scan_addr,
+    input scan_ready, scan_beat_valid,
+    input [15:0] scan_data,
+    input scan_done
+);
+    (* ramstyle = "M10K, no_rw_check" *) reg [15:0] buffer [0:1023];
+    reg request = 0, completed = 0, result_valid = 0;
+    (* async_reg = "true" *) reg [2:0] request_sync = 0, complete_sync = 0;
+    (* async_reg = "true" *) reg [1:0] result_sync = 0;
+    reg [17:0] job_word;
+    reg [8:0] job_words;
+    reg [10:0] job_row;
+    reg [34:0] job_geometry, display_geometry;
+    reg job_monitor, armed, display_bank, display_valid, pixel_in_range;
+    reg [8:0] display_words;
+    wire mailbox_free = request == complete_sync[2];
+    wire line_ready = armed && mailbox_free && result_sync[1] &&
+                      job_row == line_row && job_geometry == geometry;
+    assign pixel_valid = pixel_in_range && display_geometry == geometry;
+
+    // The mailbox payload stays stable until the fill completes or resets.
+    // Only the next line's bank is written, and only a complete match displays.
+    always @(posedge clk) begin
+        complete_sync <= {complete_sync[1:0], completed};
+        result_sync <= {result_sync[0], result_valid};
+        if (reset) begin
+            armed <= 0;
+            display_valid <= 0;
+            pixel_in_range <= 0;
+            misses <= 0;
+        end else begin
+            if (pixel_en)
+                pixel_in_range <= display_valid && pixel_index < display_words;
+            if (line_end) begin
+                armed <= 0;
+                display_valid <= line_visible && line_ready;
+                if (line_visible && line_ready) begin
+                    display_bank <= job_row[0];
+                    display_words <= job_words;
+                    display_geometry <= job_geometry;
+                end else if (line_visible && line_words != 0)
+                    misses <= misses + 16'd1;
+            end
+            if (line_request && mailbox_free && line_words != 0) begin
+                job_word <= line_word;
+                job_words <= line_words;
+                job_row <= line_row;
+                job_geometry <= geometry;
+                job_monitor <= monitor_512;
+                armed <= 1;
+                request <= ~request;
+            end
+        end
+    end
+    always @(posedge clk) if (pixel_en)
+        pixel_word <= buffer[{display_bank, pixel_index}];
+
+    reg active = 0, in_flight = 0, urgent = 0;
+    reg [14:0] chunk;
+    reg [5:0] chunks;
+    reg [2:0] beat, offset;
+    reg [8:0] cursor, words;
+    reg [11:0] clocks_left;
+    reg fill_bank;
+    wire [11:0] need = {1'b0, chunks, 5'b00000} + 12'd224;
+    assign scan_valid = active && !in_flight;
+    assign scan_urgent = urgent || (active && clocks_left <= need);
+    assign scan_addr = 26'h0100000 + {8'd0, chunk, 3'b000};
+
+    always @(posedge clk_mem) begin
+        request_sync <= {request_sync[1:0], request};
+        if (scan_reset) begin
+            active <= 0;
+            in_flight <= 0;
+            urgent <= 0;
+            result_valid <= 0;
+            completed <= request_sync[2];
+        end else if (!active && completed != request_sync[2]) begin
+            active <= 1;
+            urgent <= 0;
+            chunk <= job_word[17:3];
+            chunks <= (10'd7 + {7'd0, job_word[2:0]} + {1'b0, job_words}) >> 3;
+            beat <= 0;
+            offset <= job_word[2:0];
+            cursor <= 0;
+            words <= job_words;
+            fill_bank <= job_row[0];
+            // Reserve time for refresh, arbitration and mailbox crossings.
+            clocks_left <= job_monitor ? 12'd2648 : 12'd1852;
+        end else if (active) begin
+            if (clocks_left != 0) clocks_left <= clocks_left - 12'd1;
+            if (scan_urgent) urgent <= 1;
+            if (scan_valid && scan_ready) in_flight <= 1;
+            if (scan_beat_valid) begin
+                beat <= beat + 3'd1;
+                if (beat >= offset && cursor < words) cursor <= cursor + 9'd1;
+            end
+            if (scan_done) begin
+                in_flight <= 0;
+                offset <= 0;
+                chunk <= chunk + 15'd1;
+                chunks <= chunks - 6'd1;
+                if (chunks == 1) begin
+                    active <= 0;
+                    urgent <= 0;
+                    result_valid <= 1;
+                    completed <= request_sync[2];
+                end
+            end
+        end
+    end
+    always @(posedge clk_mem)
+        if (!scan_reset && active && scan_beat_valid && beat >= offset && cursor < words)
+            buffer[{fill_bank, cursor}] <= scan_data;
 endmodule

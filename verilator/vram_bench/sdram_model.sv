@@ -2,7 +2,7 @@
 
 // Pin-level functional model adapted from 1316d2b's tb_sdram_vid.
 // A shared data bus and inverted chip select model a 128 MB module.
-module sdram_model (
+module sdram_model #(parameter PATTERN_FILL = 0) (
     input wire clk,
     input wire [2:0] cmd,
     input wire chip,
@@ -31,6 +31,21 @@ module sdram_model (
             end
             if (probes == WORDS) $fatal(1, "SDRAM model storage exhausted");
             index_of = index;
+        end
+    endfunction
+
+    function automatic [15:0] pattern(input [17:0] word_index);
+        pattern = {word_index[7:0] ^ word_index[15:8],
+                   word_index[15:8] ^ {word_index[4:0], word_index[17:16], word_index[5]}};
+    endfunction
+
+    function automatic [15:0] read_word(input [25:0] key);
+        integer index;
+        begin
+            index = index_of(key);
+            if (used[index]) read_word = mem[index];
+            else if (PATTERN_FILL) read_word = pattern({key[19:10], key[7:0]});
+            else read_word = 16'hxxxx;
         end
     endfunction
 
@@ -84,7 +99,7 @@ module sdram_model (
                 remaining <= 0;
             end else begin
                 if (cmd !== NOP) $fatal(1, "SDRAM command during read burst");
-                pipe_data[1] <= mem[index_of({burst_prefix, burst_col})];
+                pipe_data[1] <= read_word({burst_prefix, burst_col});
                 pipe_valid[1] <= 1;
                 burst_col[2:0] <= burst_col[2:0] + 3'd1;
                 remaining <= remaining - 1;
@@ -137,6 +152,8 @@ module sdram_model (
                 index = index_of({chip, bank, open_row[chip][bank], addr[9:0]});
                 if (cmd == WRITE) begin
                     writes = writes + 1;
+                    if (!used[index] && PATTERN_FILL)
+                        mem[index] = read_word({chip, bank, open_row[chip][bank], addr[9:0]});
                     used[index] = 1;
                     tag[index] = {chip, bank, open_row[chip][bank], addr[9:0]};
                     if (!dqm[0]) mem[index][7:0] = dq[7:0];
@@ -145,10 +162,10 @@ module sdram_model (
                     reads = reads + 1;
                     if (burst_length[chip] == 8 && addr[10])
                         burst_reads = burst_reads + 1;
-                    pipe_data[1] <= mem[index];
+                    pipe_data[1] <= read_word({chip, bank, open_row[chip][bank], addr[9:0]});
                     pipe_valid[1] <= 1;
                     if (burst_length[chip] == 1) begin
-                        pipe_data[2] <= mem[index];
+                        pipe_data[2] <= read_word({chip, bank, open_row[chip][bank], addr[9:0]});
                         pipe_valid[2] <= 1;
                     end
                     remaining <= burst_length[chip] - 1;

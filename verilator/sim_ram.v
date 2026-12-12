@@ -18,6 +18,21 @@ module sim_ram
 	input               oe,         // cpu/chipset requests read
 	input               we,         // cpu/chipset requests write
 
+	input               card_rd,
+	input               card_wr,
+	input [25:0]        card_addr,
+	input [15:0]        card_din,
+	input [1:0]         card_ds,
+	output reg [15:0]   card_dout,
+	output reg          card_ready = 0,
+
+	input               scan_valid,
+	input [25:0]        scan_addr,
+	output              scan_ready,
+	output reg [15:0]   scan_data,
+	output reg          scan_beat_valid = 0,
+	output reg          scan_done = 0,
+
 	// Emulated SDRAM module size (--sdram-module): 1=32MB, 2=64MB, 3=128MB.
 	// Reproduces the PHYSICAL failure modes of an undersized module:
 	//  - 32MB (MT48LC16M16): column A9 doesn't exist, so word bit 24 is
@@ -42,6 +57,43 @@ wire [25:0] eff_addr = (module_sz == 2'd1) ? {2'b00, addr[23:0]} :  // 32MB: A9/
                        (module_sz == 2'd2) ? {1'b0,  addr[24:0]} :  // 64MB: one chip
                                              addr;                  // 128MB: full
 wire        deselected = (module_sz != 2'd3) && addr[25];           // chip 1 absent
+
+// Card accesses stay in the first 32 MB on every module. Use the same
+// reservation for CPU writes and the eight-beat pixel stream.
+reg scanning = 0;
+reg [25:0] scan_word;
+reg [2:0] scan_beat;
+assign scan_ready = !reset && !scanning;
+always @(posedge clk) begin
+    card_ready <= 0;
+    scan_beat_valid <= 0;
+    scan_done <= 0;
+    if (reset) scanning <= 0;
+    else begin
+        if ((card_rd || card_wr) && !card_ready) begin
+            if (card_wr) begin
+                if (card_ds[1]) mem[card_addr][15:8] <= card_din[15:8];
+                if (card_ds[0]) mem[card_addr][7:0] <= card_din[7:0];
+            end else card_dout <= mem[card_addr];
+            card_ready <= 1;
+        end
+        if (scan_valid && scan_ready) begin
+            scan_word <= scan_addr;
+            scan_beat <= 0;
+            scanning <= 1;
+        end
+        if (scanning) begin
+            scan_data <= mem[scan_word];
+            scan_beat_valid <= 1;
+            scan_word <= scan_word + 26'd1;
+            scan_beat <= scan_beat + 3'd1;
+            if (scan_beat == 7) begin
+                scan_done <= 1;
+                scanning <= 0;
+            end
+        end
+    end
+end
 
 // Debug counters
 integer wr_count = 0;

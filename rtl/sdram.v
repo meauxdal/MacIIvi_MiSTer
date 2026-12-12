@@ -51,6 +51,17 @@ module sdram #(
 	output reg [25:0]   dout_addr,
 	output reg          dout_valid,
 	output              legacy_ready, // slot accepts oe or we on this edge
+	output              legacy_served,
+	input               reserve_slot, // fixed-time disk and download slot
+	input               reserve_next,
+
+	input               card_rd,      // request held through completion
+	input               card_wr,
+	input [25:0]        card_addr,
+	input [15:0]        card_din,
+	input [1:0]         card_ds,
+	output reg [15:0]   card_dout,
+	output reg          card_ready,
 
 	input               scan_valid,  // hold valid and address through scan_ready
 	input               scan_urgent, // may rise while a request is pending
@@ -185,7 +196,8 @@ reg [25:0] addr_latch;
 // holds; any write invalidates it, so a read can never return pre-write data.
 reg        write_valid;
 reg [15:0] sd_drive;
-assign sd_data = sd_drive;
+reg sd_drive_en;
+assign sd_data = sd_drive_en ? sd_drive : 16'hzzzz;
 assign ram_ready = dout_valid && (dout_addr == addr);
 assign write_ready = write_valid && (addr_latch == addr);
 
@@ -198,16 +210,21 @@ reg [2:0] scan_offset;
 reg [1:0] scan_run;
 reg [7:0] refresh_age;
 reg [15:0] legacy_read_data;
+reg card_slot, legacy_slot;
+assign legacy_served = legacy_slot;
 
-wire slot_start = !init && (reset == 0) && (t == STATE_CMD_START) && !scan_busy;
-wire legacy_req = oe || we;
-// Force refresh at 224 clocks, or 232 if a burst spans that slot.
-// Consecutive refreshes alternate chips, bounding each chip at 464 clocks.
-wire refresh_due = ENABLE_SCAN && (refresh_age >= 8'd223);
-wire choose_scan = ENABLE_SCAN && (scan_split || scan_valid) &&
+wire slot_start = !init && (reset == 0) && (t == STATE_CMD_START) && clk_8 && !scan_busy;
+wire card_req = ENABLE_SCAN && !reserve_slot && (card_rd || card_wr);
+wire legacy_req = oe || we || card_req;
+// Leave room for a reserved slot or an in-flight burst before refresh.
+wire refresh_due = ENABLE_SCAN && (refresh_age >= 8'd215) &&
+                   !(reserve_slot && legacy_req);
+wire choose_scan = ENABLE_SCAN && !reserve_slot && !reserve_next && (scan_split || scan_valid) &&
                    (!legacy_req || (scan_urgent && scan_run < 2));
 assign scan_ready = slot_start && !refresh_due && choose_scan && !scan_split;
-assign legacy_ready = slot_start && !refresh_due && !choose_scan;
+wire choose_legacy = slot_start && !refresh_due && !choose_scan && legacy_req;
+assign legacy_ready = slot_start && !refresh_due && !choose_scan && !card_req;
+wire [25:0] legacy_addr = card_req ? card_addr : addr;
 
 wire [25:0] next_block = scan_split ? scan_block + 26'd8 : {scan_addr[25:3], 3'b000};
 wire [2:0] beat = scan_cycle[2:0] - STATE_BURST_READ;
@@ -215,13 +232,16 @@ wire [2:0] beat = scan_cycle[2:0] - STATE_BURST_READ;
 always @(posedge clk_64) begin
 	sd_cmd <= CMD_INHIBIT;  // default: idle (with nCS=1: INHIBIT to chip 0,
 	sd_cs_r <= 1'b1;        // NOP to a 128MB module's inverted-nCS chip 1)
-	sd_drive <= 16'hzzzz;
+	sd_drive_en <= 1'b0;
 	scan_beat_valid <= 1'b0;
 	scan_done <= 1'b0;
 
 	if(init || reset != 0) begin
 		dout_valid <= 1'b0;
 		write_valid <= 1'b0;
+		card_ready <= 1'b0;
+		card_slot <= 1'b0;
+		legacy_slot <= 1'b0;
 		{oe_latch, we_latch} <= 2'b00;
 		scan_busy <= 1'b0;
 		scan_split <= 1'b0;
@@ -233,7 +253,7 @@ always @(posedge clk_64) begin
 		// inert): 1023..67 = NOP wait, 66/65 = PRECHARGE ALL, 58..43 = 8x AUTO
 		// REFRESH each, 4/3 = LOAD MODE. Same-chip commands are >=246ns apart,
 		// so tRP/tRFC/tMRD are satisfied by orders of magnitude.
-		if(!init && t == STATE_CMD_START) begin
+		if(!init && t == STATE_CMD_START && clk_8) begin
 
 			if(reset == 66 || reset == 65) begin
 				sd_cmd <= CMD_PRECHARGE;
@@ -280,6 +300,9 @@ always @(posedge clk_64) begin
 		// -------------------  cpu/chipset read/write ----------------------
 		if(slot_start) begin
 			write_valid <= 1'b0;
+			card_ready <= 1'b0;
+			card_slot <= choose_legacy && card_req;
+			legacy_slot <= choose_legacy && !card_req;
 			{oe_latch, we_latch} <= 2'b00;
 			if (!refresh_due && choose_scan) begin
 				scan_busy <= 1'b1;
@@ -293,18 +316,18 @@ always @(posedge clk_64) begin
 				sd_cs_r <= next_block[25];
 				sd_addr <= {next_block[23], next_block[19:8]};
 				sd_ba <= next_block[21:20];
-			end else if (legacy_ready && legacy_req) begin
-				{oe_latch, we_latch} <= {oe && !we, we};
-				if (we) dout_valid <= 1'b0;
+			end else if (choose_legacy) begin
+				{oe_latch, we_latch} <= card_req ? {card_rd, card_wr} : {oe && !we, we};
+				if (!card_req && we) dout_valid <= 1'b0;
 				scan_run <= 2'd0;
 				// Capture the access address NOW for the CAS column (see the
 				// addr_latch comment above). A12 = addr[23] (13th row bit);
 				// nCS level = addr[25] picks the chip on 128MB modules.
-				addr_latch <= addr;
+				addr_latch <= legacy_addr;
 				sd_cmd <= CMD_ACTIVE;
-				sd_cs_r <= addr[25];
-				sd_addr <= { addr[23], addr[19:8] };
-				sd_ba <= addr[21:20];
+				sd_cs_r <= legacy_addr[25];
+				sd_addr <= {legacy_addr[23], legacy_addr[19:8]};
+				sd_ba <= legacy_addr[21:20];
 		// ------------------------ no access --------------------------
 			end else begin
 				// Refresh alternates chips. A chip 1 command is inert on
@@ -320,16 +343,20 @@ always @(posedge clk_64) begin
 		// walk read's row and column always reference the same location. Write
 		// DATA and the byte strobes stay LIVE — they are only valid at CAS.
 		if(t == STATE_CMD_CONT && (we_latch || oe_latch)) begin
-			write_valid <= we_latch;
+			write_valid <= we_latch && !card_slot;
+			if (card_slot && we_latch) card_ready <= 1'b1;
 			sd_cmd <= we_latch?CMD_WRITE:CMD_READ;
 			sd_cs_r <= addr_latch[25];   // same chip as the ACTIVE row
-			if (we_latch) sd_drive <= din;
+			if (we_latch) begin
+				sd_drive <= card_slot ? card_din : din;
+				sd_drive_en <= 1'b1;
+			end
 			// always return both bytes in a read. The cpu may not
 			// need it, but the caches need to be able to store everything
 			// Column: A10 selects auto precharge, A9=addr[24] (the 10th column
 			// bit on 64MB+ chips; always 0 for accesses below 32MB, so 32MB
 			// MT48LC16M16 modules are unaffected).
-			sd_addr <= {we_latch ? ~ds : 2'b00, !ENABLE_SCAN || we_latch,
+			sd_addr <= {we_latch ? ~(card_slot ? card_ds : ds) : 2'b00, !ENABLE_SCAN || we_latch,
 			            addr_latch[24], addr_latch[22], addr_latch[7:0]};
 		end
 
@@ -338,9 +365,14 @@ always @(posedge clk_64) begin
 		if (ENABLE_SCAN && t == STATE_BURST_READ && oe_latch)
 			legacy_read_data <= sd_data;
 		if (t == STATE_READ && oe_latch) begin
-			dout       <= ENABLE_SCAN ? legacy_read_data : sd_data;
-			dout_addr  <= addr_latch;
-			dout_valid <= 1'b1;
+			if (card_slot) begin
+				card_dout <= legacy_read_data;
+				card_ready <= 1'b1;
+			end else begin
+				dout       <= ENABLE_SCAN ? legacy_read_data : sd_data;
+				dout_addr  <= addr_latch;
+				dout_valid <= 1'b1;
+			end
 			if (ENABLE_SCAN) begin
 				// Close a legacy BL8 read after its first captured word.
 				sd_cmd <= CMD_PRECHARGE;

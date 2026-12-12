@@ -32,6 +32,7 @@ module addrController_top #(
 	output _ramOE,
 	output _ramWE,
 	output dioBusControl,
+	output dioNextSlot,
 	output cpuBusControl,
 	output memoryLatch,
 
@@ -78,9 +79,10 @@ module addrController_top #(
 	// Bus cycle / clock generation (unchanged from the LC II base)
 	// ============================================================
 	assign dioBusControl = extraBusControl;
+	assign dioNextSlot = (busCycle == 2'b01);
 
-	reg [1:0] busCycle;
-	reg [1:0] busPhase;
+reg [1:0] busCycle = 0;
+reg [1:0] busPhase = 0;
 	reg [1:0] extra_slot_count;
 
 	always @(posedge clk) begin

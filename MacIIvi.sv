@@ -144,6 +144,11 @@ module emu
 	////////////////////   CLOCKS   ///////////////////
 
 	wire clk_sys, clk_mem;
+`ifdef IIVI_SDRAM_VRAM
+	localparam MDC_SDRAM = 1;
+`else
+	localparam MDC_SDRAM = 0;
+`endif
 	wire pll_locked;
 
 	pll pll
@@ -1037,7 +1042,7 @@ module emu
 	wire _romOE;
 	wire _ramOE, _ramWE;
 	wire _memoryUDS, _memoryLDS;
-	wire dioBusControl;
+	wire dioBusControl, dioNextSlot;
 	wire cpuBusControl;
 	wire [25:0] memoryAddr;  // 26-bit SDRAM word address from address controller
 	wire [15:0] memoryDataOut;
@@ -1065,6 +1070,9 @@ module emu
 	// dtack generation for 16 MHz mode
 	reg  dtack_en, mem_latch_d;
 	wire sdram_ram_ready;       // SDRAM read-data-valid (from sdram.v)
+	wire sdram_write_ready;
+	wire sdram_slot_served;
+	wire cpu_mem_slot = !MDC_SDRAM || sdram_slot_served;
 	wire cpu_walk_cycle;        // PMMU walker borrowing the bus (from tg68k dbg_walk_cycle_o)
 	wire cpu_fill_cycle;        // cache line-fill borrowing the bus (tg68k dbg_fill_cycle_o)
 	// SURGICAL gate: ONLY the borrowed PMMU-walk descriptor read waits for real
@@ -1112,8 +1120,8 @@ module emu
 			// slot-start ack — the timing the core already booted reliably with — so
 			// this cannot perturb normal cpu-cycle timing. Peripherals keep the
 			// immediate ack.
-			if (!_cpuAS & ( (cpuBusControl & mem_latch_d & ~walk_read)
-			              | (cpuBusControl & walk_read & sdram_ram_ready)
+			if (!_cpuAS & ( (cpuBusControl & cpu_mem_slot & mem_latch_d & ~walk_read)
+			              | (cpuBusControl & cpu_mem_slot & walk_read & sdram_ram_ready)
 			              | (!selectROM & !selectRAM & !selectVRAM) )) dtack_en <= 1;
 		end
 	end
@@ -1459,7 +1467,7 @@ module emu
 		//   selectRAM|selectROM   — the AS-gated decode must be presenting OUR
 		//                           (cacheable) address for the compare to refer
 		//                           to it. Keep in sync with verilator/sim.v.
-		.fill_data_valid ( sdram_ram_ready & cpuBusControl & memoryLatch
+		.fill_data_valid ( sdram_ram_ready & cpuBusControl & cpu_mem_slot & memoryLatch
 		                   & ~download_cycle & ~card_ext_slot
 		                   & (selectRAM | selectROM) ),
 
@@ -1544,6 +1552,7 @@ module emu
 		._ramOE(_ramOE),
 		._ramWE(_ramWE),
 		.dioBusControl(dioBusControl),
+		.dioNextSlot(dioNextSlot),
 		.cpuBusControl(cpuBusControl),
 		.selectSCSI(selectSCSI),
 		.selectSCSIDMA(selectSCSIDMA),
@@ -1664,12 +1673,8 @@ module emu
 
 	// ------------------------------------------------------------------------
 	// NuBus slot $E — Apple Display Card 8*24 (mdc824), bus-side integration
-	// (lbmactwo pattern; see docs/VASP_RETARGET.md §NuBus). The card runs on
-	// clk_sys, self-decodes $E000_0000/$FE00_0000, ACKs per 16-bit half, and
-	// carries its own 384KB dual-port BRAM VRAM + baked declaration ROM.
-	// Its VGA outputs are not yet routed to the MiSTer output (onboard video
-	// stays the display until the mdc824 display phase); the Slot Manager can
-	// already probe and configure the card.
+	// The card runs on clk_sys, decodes $E0000000/$FE000000, and acknowledges
+	// each 16-bit half. Both framebuffer backends present the same slot.
 	// ------------------------------------------------------------------------
 	wire [15:0] nubusDataOut_card;
 	wire        nubusAck_card;   // active low; 1 = card not responding
@@ -1681,6 +1686,11 @@ module emu
 	wire        card_ext_rd, card_ext_wr;
 	wire [15:0] card_ext_din;
 	wire        card_ext_ready;
+	wire [1:0]  card_ext_ds;
+	wire        scan_valid, scan_urgent, scan_ready, scan_beat_valid, scan_done;
+	wire [25:0] scan_addr;
+	wire [15:0] scan_data, scan_misses;
+	wire        sdram_reinit;
 
 	// FPGA BRAM budget: the onboard framebuffer (384KB vram_bram) and a 384KB
 	// card VRAM cannot coexist (~614 M10K of the Cyclone V's 553). In the
@@ -1722,7 +1732,7 @@ module emu
 	// colours at both resolutions (the 4•8-class config — MAME's 8•24
 	// device carries "512 kB (4•8)" as a legitimate option of this ROM).
 	nubus_video_mdc824 #(.SLOT_ID(4'hE), .VRAM_WORDS(MDC_VRAM_WORDS),
-	                     .TOTAL_WORDS(262144)) nubus_card (
+	                     .TOTAL_WORDS(262144), .SDRAM_VRAM(MDC_SDRAM)) nubus_card (
 		.clk(clk_sys),
 		.reset(!_cpuReset),
 		// Real A0 required: the declaration ROM lives on byte lane 3
@@ -1751,11 +1761,16 @@ module emu
 		.vram_ready(mdc_vram_ready),
 		.ext_rd(card_ext_rd),
 		.ext_wr(card_ext_wr),
+		.ext_ds(card_ext_ds),
 		.ext_din(card_ext_din),
 		.ext_ready(card_ext_ready),
 		.vram_scan_addr(mdc_vram_scan_addr),
 		.vram_scan_rd(mdc_vram_scan_rd),
 		.vram_scan_data(mdc_vram_scan_data),
+		.clk_mem(clk_mem), .scan_reset(!pll_locked || sdram_reinit),
+		.scan_valid(scan_valid), .scan_urgent(scan_urgent), .scan_addr(scan_addr),
+		.scan_ready(scan_ready), .scan_beat_valid(scan_beat_valid),
+		.scan_data(scan_data), .scan_done(scan_done), .scan_misses(scan_misses),
 		.rom_wr(video_rom_wr), .rom_waddr(ioctl_addr[14:1]),
 		.rom_wdata({ioctl_data[7:0], ioctl_data[15:8]}),
 		.overlay_en(1'b0),
@@ -1766,6 +1781,7 @@ module emu
 		.dbg_irq_cnt(), .dbg_ack_cnt(), .dbg_vblank_enable()
 	);
 
+	generate if (!MDC_SDRAM) begin : bram_vram
 	vram_ram #(.WORDS(MDC_VRAM_WORDS)) mdc_vram (
 		.clk(clk_sys),
 		.addr(mdc_vram_addr),
@@ -1778,6 +1794,11 @@ module emu
 		.rd_b(mdc_vram_scan_rd),
 		.dout_b(mdc_vram_scan_data)
 	);
+	end else begin : no_bram_vram
+		assign mdc_vram_ready = 1'b0;
+		assign mdc_vram_din = 16'd0;
+		assign mdc_vram_scan_data = 16'd0;
+	end endgenerate
 
 	// Empty-slot open bus: slots $C/$D (and any slot cycle the card doesn't
 	// claim) — after 32 clk_sys with no card ack, answer $FFFF with DTACK. The
@@ -1792,7 +1813,8 @@ module emu
 		else if (slot_space && nubusAck_card && !nubus_timeout[5])
 			nubus_timeout <= nubus_timeout + 6'd1;
 	end
-	wire nubus_no_card = slot_space && nubusAck_card && nubus_timeout[5];
+	wire nubus_no_card = slot_space && nubusAck_card && nubus_timeout[5] &&
+	                     (!MDC_SDRAM || slotNum != 2'd2);
 	assign nubusDataOut = nubus_no_card ? 16'hFFFF : nubusDataOut_card;
 	assign nubusAck_n   = nubus_no_card ? 1'b0    : nubusAck_card;
 
@@ -1806,6 +1828,13 @@ module emu
 	// came in at 118% ALM. The Verilator sim is the primary debug surface;
 	// re-enable the deck only for targeted hardware forensics.
 `ifdef USE_DEBUG_PROBES
+	generate if (MDC_SDRAM) begin : scan_probe
+		altsource_probe #(
+			.instance_id ("VMIS"), .probe_width (16), .source_width (0),
+			.sld_auto_instance_index ("YES")
+		) misses (.probe(scan_misses), .source());
+	end endgenerate
+
 	// PSDT: pseudo-DMA stall timeout visibility — {fires[7:0], max_stall[22:0]}
 	altsource_probe #(
 		.instance_id ("PSDT"), .probe_width (32), .source_width(1),
@@ -2252,7 +2281,7 @@ module emu
 		.cpuBusControl(cpuBusControl),
 		.memoryDataOut(memoryDataOut),
 		.memoryDataIn(sdram_do),
-		.memoryLatch(memoryLatch),
+		.memoryLatch(memoryLatch && (cpu_mem_slot || !(selectRAM || selectROM || selectVRAM))),
 		.selectVDAC(selectVDAC),
 		.vdac_data_in(ariel_reg_dout),
 		.selectPseudoVIA(selectPseudoVIA),
@@ -2559,7 +2588,13 @@ module emu
 
 		old_cyc <= dio_transfer_slot;
 		if(!dio_transfer_slot) dio_write <= ioctl_wait;
-		if(old_cyc && !dio_transfer_slot && dio_write) ioctl_wait <= 0;
+		if (MDC_SDRAM) begin
+			if (download_cycle && memoryLatch && dio_write &&
+			    (dio_floppy_oob || sdram_write_ready)) begin
+				ioctl_wait <= 0;
+				dio_write <= 0;
+			end
+		end else if (old_cyc && !dio_transfer_slot && dio_write) ioctl_wait <= 0;
 	end
 
 
@@ -2571,7 +2606,6 @@ module emu
 	wire flop_req, flop_we, flop_motor, flop_eject;
 	wire [23:0] flop_addr;
 	wire [15:0] flop_wdata;
-	wire sdram_write_ready;
 	wire [25:0] sdram_read_addr;
 	wire sdram_read_valid;
 	reg flop_ack;
@@ -2651,7 +2685,7 @@ module emu
 	// A9 from addr[24]); 68MB reaches into a 128MB module's second chip
 	// (addr[25] -> nCS level). Both are OSD-gated by sdram_sz above.
 
-	// Card cold-tail (ext) SDRAM access — twin of verilator/sim.v (long note
+	// Card cold-tail (ext) SDRAM access in the BRAM build, twin of verilator/sim.v (long note
 	// there). Card words [MDC_VRAM_WORDS, 1MB) map to SDRAM word $100000 +
 	// word inside the reserved mdc824 window. An ext access coincides with a
 	// CPU bus cycle TO the card, so the RAM/ROM arms are idle by
@@ -2662,8 +2696,10 @@ module emu
 	// >=2 clean command windows by margin, each an idempotent rewrite).
 	// Priority: download > floppy staging > card ext > cpu.
 	wire [25:0] card_ext_addr = 26'h0100000 + {6'd0, mdc_vram_addr[19:0]};
+	wire        sdram_card_ready;
+	wire [15:0] sdram_card_dout;
 	wire        card_ext_req  = card_ext_rd || card_ext_wr;
-	wire        card_ext_slot = card_ext_req && !download_cycle && !flop_slot
+	wire        card_ext_slot = !MDC_SDRAM && card_ext_req && !download_cycle && !flop_slot
 	                            && !dskReadAckInt && !dskReadAckExt;
 	reg  [3:0]  card_ext_wcnt = 4'd0;
 	always @(posedge clk_sys) begin
@@ -2672,10 +2708,10 @@ module emu
 		else if (card_ext_slot && card_ext_wcnt != 4'd14)
 			card_ext_wcnt <= card_ext_wcnt + 4'd1;
 	end
-	assign card_ext_ready = card_ext_rd
+	assign card_ext_ready = MDC_SDRAM ? (memoryLatch && sdram_card_ready) : card_ext_rd
 	                      ? (sdram_ram_ready && sdram_addr == card_ext_addr)
 	                      : (card_ext_wcnt == 4'd14);
-	assign card_ext_din   = sdram_out;
+	assign card_ext_din   = MDC_SDRAM ? sdram_card_dout : sdram_out;
 
 	wire [25:0] sdram_addr = download_cycle ? dio_a :
 `ifdef IIVI_WRITABLE_FLOPPY
@@ -2751,11 +2787,9 @@ module emu
 		else if (sdram_reinit_cnt != 0)
 			sdram_reinit_cnt <= sdram_reinit_cnt - 4'd1;
 	end
-	wire sdram_reinit = (sdram_reinit_cnt != 0);
+	assign sdram_reinit = (sdram_reinit_cnt != 0);
 
-	// Keep fixed-slot service while the MDC displays from BRAM. The scan
-	// scheduler requires CPU and disk clients to honor legacy_ready.
-	sdram #(.ENABLE_SCAN(0)) sdram
+	sdram #(.ENABLE_SCAN(MDC_SDRAM)) sdram
 	(
 		// system interface
 		// Full init at config (`!pll_locked`), plus the gated user-reset
@@ -2785,11 +2819,25 @@ module emu
 		.oe             ( sdram_oe                 ),
 		.dout           ( sdram_out                ),
 		.ram_ready      ( sdram_ram_ready          ),
-		.scan_valid     ( 1'b0 ),
-		.scan_urgent    ( 1'b0 ),
-		.scan_addr      ( 26'd0 )
+		.write_ready    ( sdram_write_ready        ),
+		.legacy_served  ( sdram_slot_served ),
+		.reserve_slot   ( dioBusControl ),
+		.reserve_next   ( dioNextSlot ),
+		.card_rd        ( card_ext_rd ),
+		.card_wr        ( card_ext_wr ),
+		.card_addr      ( card_ext_addr ),
+		.card_din       ( mdc_vram_dout ),
+		.card_ds        ( card_ext_ds ),
+		.card_dout      ( sdram_card_dout ),
+		.card_ready     ( sdram_card_ready ),
+		.scan_valid     ( scan_valid ),
+		.scan_urgent    ( scan_urgent ),
+		.scan_addr      ( scan_addr ),
+		.scan_ready     ( scan_ready ),
+		.scan_beat_valid ( scan_beat_valid ),
+		.scan_data      ( scan_data ),
+		.scan_done      ( scan_done )
 `ifdef IIVI_WRITABLE_FLOPPY
-		,.write_ready   ( sdram_write_ready        )
 		,.dout_addr     ( sdram_read_addr          )
 		,.dout_valid    ( sdram_read_valid         )
 `endif

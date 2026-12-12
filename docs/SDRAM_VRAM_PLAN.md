@@ -27,7 +27,7 @@ Use a word address and ready/valid acceptance for each eight-word scan request. 
 
 The bench runs both the board's fixed-slot configuration and the scan-enabled controller. The scan scheduler serves slack reads in idle slots and urgent reads ahead of legacy traffic, with room for a legacy access after two physical bursts. Refresh has first priority. A 320-word line took 653 memory clocks without contention. Across five bounded cases with held CPU, disk and download traffic, the worst fill took 1,798 clocks, with 61 clocks of margin. The longest per-chip refresh gap was 464 clocks. The cases include unaligned requests crossing row and chip boundaries.
 
-`MacIIvi.sv` keeps BRAM scanout and fixed-slot SDRAM service active. Enabling arbitration on the board requires adapting the CPU and disk completion paths to the acceptance signal, including download and legacy floppy slot handling. The contention bench replays held legacy requests at the controller interface.
+Phase 2 left the board on BRAM scanout and fixed-slot SDRAM service. Its contention bench replays held legacy requests at the controller interface.
 
 1. Port the LC475 sequential read mechanism into the IIvi controller, using eight consecutive 16-bit beats per 16-byte chunk. Retain single-beat masked writes and the existing completion contract for other clients. Split streams at row and chip boundaries, and preserve the IIvi's module addressing, DQM behavior and initialization sequence.
 2. Serve video between other transactions while there is slack. When the buffered line is at risk, give video priority at transaction boundaries, with refresh still guaranteed. Hold competing requests through a stall and complete each accepted transaction once. Keep this path independently testable with the BRAM display active.
@@ -42,6 +42,10 @@ The bench runs both the board's fixed-slot configuration and the scan-enabled co
 3. Compare rendered output against the BRAM path for both monitor sizes and 1/2/4/8 bpp. Include nonzero bases, padded strides, palette updates and concurrent CPU draws. Run the stock ROM early-boot gate on both profiles and check full size-probe behavior with the card declaration ROM.
 
 **Exit:** matching static frames, correct write ordering and VRAM probe, and zero late lines under modeled contention. Compare resource mapping with the baseline when a fit is available.
+
+Define `IIVI_SDRAM_VRAM` for an FPGA comparison build. The default still uses BRAM pending qualification. For the SDRAM simulator, build with `make -C verilator SDRAM_VRAM=1` and select it with `SIM_EXE=verilator/obj_dir_sdram/Vemu bash verilator/check_models.sh`. The simulator models scan and card transactions against the shared RAM array. `bash verilator/vram_bench/run_mdc.sh` runs the pin-level comparison against BRAM with reserved disk slots and concurrent traffic. The SDRAM FPGA build exposes missed lines as the `VMIS` probe when `USE_DEBUG_PROBES` is defined.
+
+Phase 3 matched 2,015,232 visible pixels across both monitor sizes and all four indexed depths. The pin-level bench observed zero late lines in the compared frames, 204 memory clocks of minimum line margin and 448 clocks of maximum per-chip refresh gap. The directed declaration-ROM checks selected 512 KiB and covered posted writes, byte masks and the top of the aperture. Both stock-ROM early-boot traces matched their frame-11 baselines. FPGA fit, timing and board behavior remain open.
 
 ## Phase 4 - Match or beat the BRAM build
 

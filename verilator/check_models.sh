@@ -8,7 +8,7 @@ mkdir -p "$results"
 results="$(realpath "$results")"
 frames="${FRAMES:-11}"
 limit="${WALL_LIMIT:-90s}"
-sim="$sim_dir/obj_dir/Vemu"
+sim="$(realpath "${SIM_EXE:-$sim_dir/obj_dir/Vemu}")"
 
 test -x "$sim"
 test -r "$rom"
