@@ -17,7 +17,13 @@ Move the MDC 8*24 card's full 512 KiB to its existing SDRAM reservation. Replace
 
 **Exit:** the existing single-word path has a reproducible regression baseline and the bench can check a burst data stream and measure time to the line deadline. This phase can finish with targeted simulation.
 
+Run `bash verilator/vram_bench/run.sh` from the repository root with Icarus Verilog. The bench drives the controller pins on the IIvi slot grid and models the download, legacy floppy and writable floppy accesses. It does not instantiate the top-level mux or disk state machines. The BL8 fixture exercises the device model and beat checker independently of the controller. The working-tree RBF used for baseline identification has SHA-256 `b32c92435fd26334a0a2a6665d8ed6f438898026cc5d3e8be8c3347941f7ca3d` (December 11, 7:19 p.m. Eastern fit). Guest settings, a matched QuickDraw score and exact source commit for that RBF remain unverified.
+
+Phase 1 measured a 256-clock per-chip refresh gap with every fourth extra slot idle and no refresh during a 512-clock run with every slot occupied. A serialized 320-word read took 2,560 memory clocks with no competing accesses, 701 clocks past the 28.6 us budget. The fixture passed eight consecutive 16-bit beats.
+
 ## Phase 2 - Stream reads and arbitrate against the line deadline
+
+Use a word address and ready/valid acceptance for each eight-word scan request. Hold the request address and deadline priority until acceptance. Return ordered 16-bit beats with beat-valid and mark completion on the final beat, including when the controller splits a request internally. Measure the deadline from the line request through the final beat. With every requester held busy, enforce a maximum gap of 500 memory clocks (about 7.69 us) between refresh commands to each chip, including the wait for an in-flight transaction.
 
 1. Port the LC475 sequential read mechanism into the IIvi controller, using eight consecutive 16-bit beats per 16-byte chunk. Retain single-beat masked writes and the existing completion contract for other clients. Split streams at row and chip boundaries, and preserve the IIvi's module addressing, DQM behavior and initialization sequence.
 2. Serve video between other transactions while there is slack. When the buffered line is at risk, give video priority at transaction boundaries, with refresh still guaranteed. Hold competing requests through a stall and complete each accepted transaction once. Keep this path independently testable with the BRAM display active.
