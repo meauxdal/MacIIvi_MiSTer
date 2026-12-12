@@ -149,6 +149,11 @@ module emu
 `else
 	localparam MDC_SDRAM = 0;
 `endif
+`ifdef IIVI_NO_VRAM_CACHE
+	localparam MDC_VRAM_CACHE = 0;
+`else
+	localparam MDC_VRAM_CACHE = MDC_SDRAM;
+`endif
 	wire pll_locked;
 
 	pll pll
@@ -2696,7 +2701,7 @@ module emu
 	// >=2 clean command windows by margin, each an idempotent rewrite).
 	// Priority: download > floppy staging > card ext > cpu.
 	wire [25:0] card_ext_addr = 26'h0100000 + {6'd0, mdc_vram_addr[19:0]};
-	wire        sdram_card_ready;
+	wire        sdram_card_ready, sdram_card_cached;
 	wire [15:0] sdram_card_dout;
 	wire        card_ext_req  = card_ext_rd || card_ext_wr;
 	wire        card_ext_slot = !MDC_SDRAM && card_ext_req && !download_cycle && !flop_slot
@@ -2708,7 +2713,7 @@ module emu
 		else if (card_ext_slot && card_ext_wcnt != 4'd14)
 			card_ext_wcnt <= card_ext_wcnt + 4'd1;
 	end
-	assign card_ext_ready = MDC_SDRAM ? (memoryLatch && sdram_card_ready) : card_ext_rd
+	assign card_ext_ready = MDC_SDRAM ? (sdram_card_cached || (memoryLatch && sdram_card_ready)) : card_ext_rd
 	                      ? (sdram_ram_ready && sdram_addr == card_ext_addr)
 	                      : (card_ext_wcnt == 4'd14);
 	assign card_ext_din   = MDC_SDRAM ? sdram_card_dout : sdram_out;
@@ -2789,7 +2794,7 @@ module emu
 	end
 	assign sdram_reinit = (sdram_reinit_cnt != 0);
 
-	sdram #(.ENABLE_SCAN(MDC_SDRAM)) sdram
+	sdram #(.ENABLE_SCAN(MDC_SDRAM), .ENABLE_CARD_CACHE(MDC_VRAM_CACHE)) sdram
 	(
 		// system interface
 		// Full init at config (`!pll_locked`), plus the gated user-reset
@@ -2830,6 +2835,7 @@ module emu
 		.card_ds        ( card_ext_ds ),
 		.card_dout      ( sdram_card_dout ),
 		.card_ready     ( sdram_card_ready ),
+		.card_cached    ( sdram_card_cached ),
 		.scan_valid     ( scan_valid ),
 		.scan_urgent    ( scan_urgent ),
 		.scan_addr      ( scan_addr ),

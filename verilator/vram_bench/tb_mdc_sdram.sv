@@ -1,6 +1,6 @@
 `timescale 1ns/1ps
 
-module tb_mdc_sdram;
+module tb_mdc_sdram #(parameter CACHE = 0);
     reg clk_mem = 0, clk = 0;
     always #7.692 clk_mem = ~clk_mem;
     always @(posedge clk_mem) clk <= ~clk;
@@ -19,6 +19,7 @@ module tb_mdc_sdram;
     reg [15:0] bus_data = 0;
     reg [1:0] lanes = 0;
     reg rw = 1, as_n = 1, both_cards = 0, monitor_512 = 0;
+    reg reference_only = 0, disk_only = 0;
     reg rom_wr = 0;
     reg [13:0] rom_addr = 0;
     reg [15:0] rom_data = 0;
@@ -29,18 +30,20 @@ module tb_mdc_sdram;
     wire [24:0] card_word, bram_addr, ref_scan_addr;
     wire [15:0] card_din, card_dout, cpu_data, ref_data, ref_din, ref_dout, ref_scan_data;
     wire [1:0] card_ds;
-    wire card_rd, card_wr, card_complete, ack, ref_ack, ref_rd, ref_wr, ref_ready, ref_scan_rd;
+    wire card_rd, card_wr, card_complete, card_cached;
+    wire ack, ref_ack, ref_rd, ref_wr, ref_ready, ref_scan_rd;
     wire [23:0] rgb, ref_rgb;
     wire hs, vs, de, irq, ref_hs, ref_vs, ref_de, ref_irq;
 
     nubus_video_mdc824 #(.TOTAL_WORDS(262144), .SDRAM_VRAM(1)) card (
         .clk(clk), .reset(reset), .addr(bus_addr), .data_in(bus_data), .data_out(cpu_data),
-        .uds_lds(lanes), .cpu_longword(1'b0), .rw_n(rw), .cpu_as_n(as_n), .select(!as_n),
+        .uds_lds(lanes), .cpu_longword(1'b0), .rw_n(rw), .cpu_as_n(as_n),
+        .select(!as_n && !reference_only),
         .ack_n(ack), .nmrq_n(irq), .vga_r(rgb[23:16]), .vga_g(rgb[15:8]), .vga_b(rgb[7:0]),
         .vga_hs(hs), .vga_vs(vs), .vga_blank(de),
         .vram_addr(card_word), .vram_dout(card_din), .vram_din(16'd0), .vram_ready(1'b0),
         .vram_scan_data(16'd0), .ext_rd(card_rd), .ext_wr(card_wr), .ext_ds(card_ds),
-        .ext_din(card_dout), .ext_ready(memory_latch && card_complete),
+        .ext_din(card_dout), .ext_ready(card_cached || (memory_latch && card_complete)),
         .clk_mem(clk_mem), .scan_reset(init), .scan_valid(scan_valid), .scan_urgent(scan_urgent),
         .scan_addr(scan_addr), .scan_ready(scan_ready), .scan_beat_valid(scan_beat_valid),
         .scan_data(scan_data), .scan_done(scan_done), .scan_misses(misses),
@@ -51,7 +54,7 @@ module tb_mdc_sdram;
     nubus_video_mdc824 #(.VRAM_WORDS(157696), .TOTAL_WORDS(262144)) reference_card (
         .clk(clk), .reset(reset), .addr(bus_addr), .data_in(bus_data), .data_out(ref_data),
         .uds_lds(lanes), .cpu_longword(1'b0), .rw_n(rw), .cpu_as_n(as_n),
-        .select(!as_n && both_cards), .ack_n(ref_ack), .nmrq_n(ref_irq),
+        .select(!as_n && (both_cards || reference_only)), .ack_n(ref_ack), .nmrq_n(ref_irq),
         .vga_r(ref_rgb[23:16]), .vga_g(ref_rgb[15:8]), .vga_b(ref_rgb[7:0]),
         .vga_hs(ref_hs), .vga_vs(ref_vs), .vga_blank(ref_de),
         .vram_addr(bram_addr), .vram_dout(ref_din), .vram_din(ref_dout),
@@ -77,14 +80,15 @@ module tb_mdc_sdram;
     always @(posedge clk) if (slot_disk && memory_latch) disk_phase <= disk_phase + 2'd1;
     wire disk_write = slot_disk && !disk_phase[0];
     wire [25:0] legacy_addr = slot_disk ? 26'h0180000 : 26'h0380000;
-    sdram #(.ENABLE_SCAN(1)) controller (
+    sdram #(.ENABLE_SCAN(1), .ENABLE_CARD_CACHE(CACHE)) controller (
         .clk_64(clk_mem), .clk_8(clk8), .init(init),
         .reserve_slot(slot_disk), .reserve_next(next_disk),
         .legacy_served(legacy_served), .addr(legacy_addr), .din(16'hd15c), .ds(2'b11),
-        .oe(traffic && !disk_write), .we(traffic && disk_write),
+        .oe(traffic && !disk_write && (!disk_only || slot_disk)), .we(traffic && disk_write),
         .dout(legacy_data), .ram_ready(ram_ready), .write_ready(write_ready),
         .card_rd(card_rd), .card_wr(card_wr), .card_addr(26'h0100000 + card_word[17:0]),
         .card_din(card_din), .card_ds(card_ds), .card_dout(card_dout), .card_ready(card_complete),
+        .card_cached(card_cached),
         .scan_valid(scan_valid), .scan_urgent(scan_urgent), .scan_addr(scan_addr),
         .scan_ready(scan_ready), .scan_beat_valid(scan_beat_valid),
         .scan_data(scan_data), .scan_done(scan_done),
@@ -98,10 +102,21 @@ module tb_mdc_sdram;
 
     integer cycles = 0, last_refresh [0:1], max_refresh = 0;
     integer disk_reads = 0, disk_writes = 0, cpu_reads = 0, card_writes = 0;
+    integer scan_bursts = 0, prefetches = 0;
+    bit write_waited_for_fill;
     bit disk_initialized;
     always @(posedge clk_mem) begin
         cycles = cycles + 1;
+        if (controller.slot_start && !controller.refresh_due && controller.choose_card_burst) begin
+            if (slot_disk || next_disk) $fatal(1, "Cache took a reserved disk slot");
+            if (controller.next_block < 26'h0100000 || controller.next_block > 26'h013fff8)
+                $fatal(1, "Cache fill outside card reservation: %h", controller.next_block);
+            if (controller.choose_prefetch) prefetches = prefetches + 1;
+        end
+        if (card_wr && controller.scan_busy && controller.burst_card)
+            write_waited_for_fill = 1;
         if (scan_valid && scan_ready) begin
+            scan_bursts = scan_bursts + 1;
             if (slot_disk || next_disk) $fatal(1, "Scan took a reserved disk slot");
             if (scan_addr < 26'h0100000 || scan_addr > 26'h013fff8 || scan_addr[2:0] != 0)
                 $fatal(1, "Scan outside card reservation: %h", scan_addr);
@@ -147,13 +162,14 @@ module tb_mdc_sdram;
             as_n = 0;
             wait_clocks = 0;
             @(negedge clk);
-            while (ack || (both_cards && ref_ack)) begin
+            while ((!reference_only && ack) || ((both_cards || reference_only) && ref_ack)) begin
                 @(negedge clk);
                 wait_clocks = wait_clocks + 1;
                 if (wait_clocks > 150) $fatal(1, "NuBus access timeout %h", addr);
             end
-            if (rd && cpu_data !== expected)
-                $fatal(1, "NuBus read %h got %h expected %h", addr, cpu_data, expected);
+            if (rd && (reference_only ? ref_data : cpu_data) !== expected)
+                $fatal(1, "NuBus read %h got %h expected %h", addr,
+                       reference_only ? ref_data : cpu_data, expected);
             as_n = 1;
             @(negedge clk);
         end
@@ -207,6 +223,91 @@ module tb_mdc_sdram;
         end
     endtask
 
+    localparam integer BENCH_WORD = 155584, BENCH_SIZE = 2048, BENCH_OPS = 512;
+    task automatic measure_cpu(input bit use_bram);
+        reg [15:0] expected [0:BENCH_SIZE-1];
+        reg [15:0] rng, new_data, sample;
+        reg [31:0] addr;
+        integer workload, op, word_index, start_clock, elapsed, reads, writes, missed, scans;
+        begin
+            both_cards = 1;
+            wr(REGS + 10, 16'd1, 3);
+            wr(REGS + 14, 16'd162, 3);
+            wr(REGS + 'h20a, 16'h0018, 1);
+            both_cards = 0;
+            reference_only = use_bram;
+            for (op = 0; op < BENCH_SIZE; op = op + 1)
+                expected[op] = chip.pattern(18'(BENCH_WORD + op));
+            for (workload = 0; workload < 5; workload = workload + 1) begin
+                frame_start();
+                wait (card.v_cnt == 16);
+                @(negedge clk);
+                rng = 16'hd15c;
+                reads = 0;
+                writes = 0;
+                missed = misses;
+                scans = scan_bursts;
+                start_clock = cycles;
+                for (op = 0; op < BENCH_OPS; op = op + 1) begin
+                    rng = {rng[14:0], rng[15] ^ rng[13] ^ rng[12] ^ rng[10]};
+                    word_index = (workload == 2 || workload == 3) ? int'(rng[10:0]) : op;
+                    addr = 32'hfe000000 + 2 * (BENCH_WORD + word_index);
+                    if (workload != 1 && !(workload == 2 && op % 4 == 3)) begin
+                        rd(addr, expected[word_index]);
+                        sample = use_bram ? ref_data : cpu_data;
+                        reads = reads + 1;
+                    end
+                    if (workload == 1 || (workload == 2 && op % 4 == 3) || workload == 4) begin
+                        new_data = workload == 4 ? sample ^ 16'h55aa : rng;
+                        wr(addr, new_data, workload == 2 ? 2'b01 : 2'b11);
+                        if (workload == 2)
+                            expected[word_index][7:0] = new_data[7:0];
+                        else
+                            expected[word_index] = new_data;
+                        writes = writes + 1;
+                    end
+                end
+                if (!use_bram) wait (!card_wr);
+                if (use_bram) wait (!ref_wr);
+                elapsed = cycles - start_clock;
+                if (misses != missed || scan_bursts == scans || card.v_cnt <= 16 || card.v_cnt >= 480)
+                    $fatal(1, "CPU measurement missed lines or ran outside active display");
+                $display("CPU %-5s %-10s reads=%0d writes=%0d clocks=%0d clocks/access=%0.2f",
+                         use_bram ? "BRAM" : "SDRAM",
+                         workload == 0 ? "seq-read" : workload == 1 ? "seq-write" :
+                         workload == 2 ? "mixed" : workload == 3 ? "random" : "RMW",
+                         reads, writes, elapsed, real'(elapsed) / (reads + writes));
+                if (writes != 0)
+                    for (op = 0; op < BENCH_SIZE; op = op + 1)
+                        rd(32'hfe000000 + 2 * (BENCH_WORD + op), expected[op]);
+            end
+            reference_only = 0;
+        end
+    endtask
+
+    task automatic check_prefetch_write;
+        integer start_prefetches;
+        reg [15:0] original;
+        localparam [31:0] addr = 32'hfe07f010;
+        begin
+            wait (card.v_cnt == 480);
+            wait (slot_disk);
+            rd(addr - 18, chip.pattern(18'h3f7ff));
+            wait (slot_disk);
+            write_waited_for_fill = 0;
+            original = chip.pattern(18'h3f808);
+            rd(addr - 2, chip.pattern(18'h3f807));
+            start_prefetches = prefetches;
+            wait (prefetches > start_prefetches);
+            wr(addr + 1, 16'h00a5, 1);
+            rd(addr, {original[15:8], 8'ha5});
+            if (!write_waited_for_fill) $fatal(1, "Posted write did not overlap a prefetch");
+            wr(addr, 16'h5a00, 2);
+            rd(addr, 16'h5aa5);
+            $display("PASS: posted low and high byte writes across a prefetched line");
+        end
+    endtask
+
     reg [15:0] rom [0:16383];
     integer fd, i, initial_writes;
     initial begin
@@ -225,6 +326,13 @@ module tb_mdc_sdram;
         rom_wr = 0;
         reset = 0;
         traffic = 1;
+        if ($test$plusargs("cpu")) begin
+            disk_only = 1;
+            measure_cpu(1);
+            measure_cpu(0);
+            if (CACHE) check_prefetch_write();
+            disk_only = 0;
+        end
         rd(32'hfeff_fffe, {8'hff, rom[16383][7:0]});
         initial_writes = card_writes;
         wr(32'hfe0f4b00, 16'haaaa, 3);

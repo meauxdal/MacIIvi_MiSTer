@@ -20,7 +20,8 @@
 //
 
 module sdram #(
-	parameter ENABLE_SCAN = 0  // scan arbitration requires stallable legacy clients
+	parameter ENABLE_SCAN = 0, // scan arbitration requires stallable legacy clients
+	parameter ENABLE_CARD_CACHE = 0
 )
 (
 	// interface to the MT48LC16M16 chip
@@ -60,8 +61,9 @@ module sdram #(
 	input [25:0]        card_addr,
 	input [15:0]        card_din,
 	input [1:0]         card_ds,
-	output reg [15:0]   card_dout,
+	output      [15:0]   card_dout,
 	output reg          card_ready,
+	output              card_cached,  // read result independent of the slot latch
 
 	input               scan_valid,  // hold valid and address through scan_ready
 	input               scan_urgent, // may rise while a request is pending
@@ -203,31 +205,123 @@ assign write_ready = write_valid && (addr_latch == addr);
 
 // A burst occupies two slots. The second aligned burst of an unaligned
 // request arbitrates again, so neither half can cross a row or chip.
-reg scan_busy, scan_split, scan_second;
+reg scan_busy, scan_split, scan_second, burst_card;
 reg [3:0] scan_cycle;
-reg [25:0] scan_block;
+reg [25:0] scan_block, scan_split_block;
 reg [2:0] scan_offset;
 reg [1:0] scan_run;
 reg [7:0] refresh_age;
 reg [15:0] legacy_read_data;
+reg [15:0] card_read_data;
 reg card_slot, legacy_slot;
 assign legacy_served = legacy_slot;
 
+localparam CARD_CACHE = ENABLE_SCAN && ENABLE_CARD_CACHE;
+wire [15:0] cached_data;
+wire prefetch_valid;
+wire [25:0] prefetch_block;
+wire card_miss = CARD_CACHE && card_rd && !card_cached;
+assign card_dout = card_cached ? cached_data : card_read_data;
+
 wire slot_start = !init && (reset == 0) && (t == STATE_CMD_START) && clk_8 && !scan_busy;
-wire card_req = ENABLE_SCAN && !reserve_slot && (card_rd || card_wr);
+// The slot before disk service cannot fit BL8. A single-word read can
+// complete there even when scanout needs all available two-slot bursts.
+wire card_single_read = card_rd && (!CARD_CACHE || (reserve_next && card_miss));
+wire card_req = ENABLE_SCAN && !reserve_slot && (card_single_read || card_wr);
 wire legacy_req = oe || we || card_req;
 // Leave room for a reserved slot or an in-flight burst before refresh.
 wire refresh_due = ENABLE_SCAN && (refresh_age >= 8'd215) &&
                    !(reserve_slot && legacy_req);
-wire choose_scan = ENABLE_SCAN && !reserve_slot && !reserve_next && (scan_split || scan_valid) &&
-                   (!legacy_req || (scan_urgent && scan_run < 2));
+wire burst_slot = ENABLE_SCAN && !reserve_slot && !reserve_next;
+wire foreground_waiting = legacy_req || card_miss;
+wire choose_scan = burst_slot && (scan_split || scan_valid) &&
+                   (foreground_waiting ? (scan_urgent && scan_run < 2) :
+                                         (scan_urgent || !prefetch_valid));
+wire choose_demand = burst_slot && !choose_scan && card_miss;
+wire choose_prefetch = burst_slot && !choose_scan && !choose_demand &&
+                       !card_miss && !legacy_req && prefetch_valid;
+wire choose_card_burst = choose_demand || choose_prefetch;
 assign scan_ready = slot_start && !refresh_due && choose_scan && !scan_split;
-wire choose_legacy = slot_start && !refresh_due && !choose_scan && legacy_req;
-assign legacy_ready = slot_start && !refresh_due && !choose_scan && !card_req;
+wire choose_legacy = slot_start && !refresh_due && !choose_scan && !choose_card_burst && legacy_req;
+assign legacy_ready = slot_start && !refresh_due && !choose_scan && !choose_card_burst && !card_req;
 wire [25:0] legacy_addr = card_req ? card_addr : addr;
 
-wire [25:0] next_block = scan_split ? scan_block + 26'd8 : {scan_addr[25:3], 3'b000};
+wire [25:0] next_block = choose_demand ? {card_addr[25:3], 3'b000} :
+                         choose_prefetch ? prefetch_block :
+                         scan_split ? scan_split_block : {scan_addr[25:3], 3'b000};
 wire [2:0] beat = scan_cycle[2:0] - STATE_BURST_READ;
+
+generate if (CARD_CACHE) begin : cache
+	// Four 16-byte lines. A miss starts at the requested word; BL8 wraps
+	// within the line. Filled words can be read before the burst ends.
+	reg [3:0] valid;
+	reg [22:0] tag [0:3];
+	reg [127:0] data [0:3];
+	reg [1:0] victim, fill_way;
+	reg [7:0] filled_words;
+	reg pending;
+	reg [22:0] pending_tag;
+	wire [2:0] fill_word = scan_block[2:0] + beat;
+	wire [3:0] hit, prefetched;
+	wire [15:0] hit_data [0:3];
+	wire launch = slot_start && !refresh_due && choose_card_burst;
+	wire filling = scan_busy && burst_card && scan_cycle >= STATE_BURST_READ;
+	wire writing = t == STATE_CMD_CONT && card_slot && we_latch;
+
+	for (genvar way = 0; way < 4; way = way + 1) begin : line
+		assign hit[way] = tag[way] == card_addr[25:3] &&
+		                  (valid[way] || (scan_busy && burst_card && fill_way == way &&
+		                                  filled_words[card_addr[2:0]]));
+		assign hit_data[way] = hit[way] ? data[way][16 * card_addr[2:0] +: 16] : 16'd0;
+		assign prefetched[way] = valid[way] && tag[way] == pending_tag;
+		always @(posedge clk_64) begin
+			if (launch && victim == way)
+				tag[way] <= next_block[25:3];
+			if (filling && fill_way == way)
+				data[way][16 * fill_word +: 16] <= sd_data;
+			// The pin controller serializes fills and writes. Update at
+			// CAS, before the card can accept a read after a posted write.
+			if (writing && valid[way] && tag[way] == addr_latch[25:3]) begin
+				if (card_ds[0]) data[way][16 * addr_latch[2:0] +: 8] <= card_din[7:0];
+				if (card_ds[1]) data[way][16 * addr_latch[2:0] + 8 +: 8] <= card_din[15:8];
+			end
+		end
+	end
+	assign card_cached = card_rd && !init && reset == 0 && (|hit);
+	assign cached_data = hit_data[0] | hit_data[1] | hit_data[2] | hit_data[3];
+	assign prefetch_valid = pending && !(|prefetched);
+	assign prefetch_block = {pending_tag, 3'b000};
+
+	always @(posedge clk_64) begin
+		if (init || reset != 0) begin
+			valid <= 4'd0;
+			victim <= 2'd0;
+			filled_words <= 8'd0;
+			pending <= 1'b0;
+		end else if (launch) begin
+			valid[victim] <= 1'b0;
+			fill_way <= victim;
+			victim <= victim + 2'd1;
+			filled_words <= 8'd0;
+			pending_tag <= next_block[25:3] + 23'd1;
+			// Prefetch after a forward line transition. Random misses
+			// should leave the next burst slot free for demand or scanout.
+			pending <= choose_demand && (|valid) && pending_tag == card_addr[25:3] &&
+			           card_addr[17:3] != 15'h7fff;
+		end else begin
+			if (|prefetched) pending <= 1'b0;
+			if (filling) begin
+				filled_words[fill_word] <= 1'b1;
+				if (beat == 3'd7) valid[fill_way] <= 1'b1;
+			end
+		end
+	end
+end else begin : no_cache
+	assign card_cached = 1'b0;
+	assign cached_data = 16'd0;
+	assign prefetch_valid = 1'b0;
+	assign prefetch_block = 26'd0;
+end endgenerate
 
 always @(posedge clk_64) begin
 	sd_cmd <= CMD_INHIBIT;  // default: idle (with nCS=1: INHIBIT to chip 0,
@@ -244,6 +338,7 @@ always @(posedge clk_64) begin
 		legacy_slot <= 1'b0;
 		{oe_latch, we_latch} <= 2'b00;
 		scan_busy <= 1'b0;
+		burst_card <= 1'b0;
 		scan_split <= 1'b0;
 		scan_run <= 2'd0;
 		refresh_age <= 8'd0;
@@ -284,7 +379,7 @@ always @(posedge clk_64) begin
 				sd_addr <= {2'b00, 1'b1, scan_block[24], scan_block[22], scan_block[7:0]};
 			end
 			if (scan_cycle >= STATE_BURST_READ) begin
-				if (scan_second ? (beat < scan_offset) : (beat >= scan_offset)) begin
+				if (!burst_card && (scan_second ? (beat < scan_offset) : (beat >= scan_offset))) begin
 					scan_data <= sd_data;
 					scan_beat_valid <= 1'b1;
 					scan_done <= scan_second ? (beat == scan_offset - 3'd1)
@@ -304,20 +399,26 @@ always @(posedge clk_64) begin
 			card_slot <= choose_legacy && card_req;
 			legacy_slot <= choose_legacy && !card_req;
 			{oe_latch, we_latch} <= 2'b00;
-			if (!refresh_due && choose_scan) begin
+			if (!refresh_due && (choose_scan || choose_card_burst)) begin
 				scan_busy <= 1'b1;
 				scan_cycle <= 4'd1;
-				scan_block <= next_block;
-				scan_second <= scan_split;
-				scan_split <= !scan_split && (scan_addr[2:0] != 0);
-				if (!scan_split) scan_offset <= scan_addr[2:0];
-				if (scan_run < 2) scan_run <= scan_run + 2'd1;
+				burst_card <= choose_card_burst;
+				scan_block <= {next_block[25:3], choose_demand ? card_addr[2:0] : 3'd0};
+				if (choose_scan) begin
+					scan_second <= scan_split;
+					scan_split <= !scan_split && (scan_addr[2:0] != 0);
+					if (!scan_split) begin
+						scan_offset <= scan_addr[2:0];
+						scan_split_block <= next_block + 26'd8;
+					end
+					if (scan_run < 2) scan_run <= scan_run + 2'd1;
+				end else if (choose_demand) scan_run <= 2'd0;
 				sd_cmd <= CMD_ACTIVE;
 				sd_cs_r <= next_block[25];
 				sd_addr <= {next_block[23], next_block[19:8]};
 				sd_ba <= next_block[21:20];
 			end else if (choose_legacy) begin
-				{oe_latch, we_latch} <= card_req ? {card_rd, card_wr} : {oe && !we, we};
+				{oe_latch, we_latch} <= card_req ? {card_single_read, card_wr} : {oe && !we, we};
 				if (!card_req && we) dout_valid <= 1'b0;
 				scan_run <= 2'd0;
 				// Capture the access address NOW for the CAS column (see the
@@ -366,7 +467,7 @@ always @(posedge clk_64) begin
 			legacy_read_data <= sd_data;
 		if (t == STATE_READ && oe_latch) begin
 			if (card_slot) begin
-				card_dout <= legacy_read_data;
+				card_read_data <= legacy_read_data;
 				card_ready <= 1'b1;
 			end else begin
 				dout       <= ENABLE_SCAN ? legacy_read_data : sd_data;
