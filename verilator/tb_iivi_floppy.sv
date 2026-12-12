@@ -12,6 +12,7 @@ module tb_iivi_floppy #(parameter ENABLE_MOOF = 1);
     reg [3:0] swim_rs = 0;
     reg [7:0] swim_wdata = 0;
     wire [7:0] swim_rdata;
+    reg [7:0] swim_sample;
     reg legacy_download = 0, legacy_in = 0, legacy_dc42 = 0;
     reg mounted = 0;
     reg host_readonly = 0, floppy_lock = 0;
@@ -125,6 +126,7 @@ module tb_iivi_floppy #(parameter ENABLE_MOOF = 1);
         swim_wdata = data;
         swim_sel = 1;
         repeat (4) @(negedge clk);
+        swim_sample = swim_rdata;
         swim_sel = 0;
     endtask
 
@@ -141,6 +143,17 @@ module tb_iivi_floppy #(parameter ENABLE_MOOF = 1);
         if (uut.enbl_n) $fatal(1, "ISM select 10 did not select the internal drive");
         reg_access(1, 6, 8'hff);
         if (uut.enbl_n) $fatal(1, "ISM read decoded as mode clear");
+
+        reg_access(1, 1, 0);
+        reg_access(1, 7, 0);
+        if (swim_sample[5] !== 0) $fatal(1, "disarmed Mark read flagged an error");
+        reg_access(1, 2, 0);
+        if (swim_sample !== 8'h00) $fatal(1, "disarmed Mark read set the Error register");
+        reg_access(0, 7, 8'h08);
+        reg_access(1, 1, 0);
+        reg_access(1, 2, 0);
+        if (swim_sample !== 8'h04) $fatal(1, "armed empty Mark read missed underrun");
+        reg_access(0, 6, 8'h08);
 
         prepare_image(0);
         block_mount(409600);
@@ -175,7 +188,7 @@ module tb_iivi_floppy #(parameter ENABLE_MOOF = 1);
         host_readonly = 0;
         wait (sd_rd);
         if (uut.write_ok !== 1'b0) $fatal(1, "host read-only flag was not latched");
-        $display("PASS: raw and DC42 reads, VASP ISM select and R/W, mount-time write protection");
+        $display("PASS: raw and DC42 reads, VASP ISM select and R/W, Mark underrun, mount-time write protection");
         $finish;
     end
 

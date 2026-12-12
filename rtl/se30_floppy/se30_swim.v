@@ -468,7 +468,7 @@ module se30_swim #(
 
   // the FIFO (declared with the ISM's registers, above)
   wire        rd_data  = hit && ism && ism_rs == 4'd8 && ism_mode[3] && !ism_mode[4];
-  wire        rd_mark  = hit && ism && ism_rs == 4'd9 && !ism_mode[4];
+  wire        rd_mark  = hit && ism_act && ism_rs == 4'd9;
   wire        f_pop    = (rd_data || rd_mark) && f_n != 0;
 
   function [15:0] crc1(input [15:0] c, input d);
