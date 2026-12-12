@@ -19,11 +19,13 @@
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 //
 
-module sdram
+module sdram #(
+	parameter ENABLE_SCAN = 0  // scan arbitration requires stallable legacy clients
+)
 (
 	// interface to the MT48LC16M16 chip
 	output              sd_clk,
-	inout  reg [15:0]   sd_data,    // 16 bit bidirectional data bus
+	inout wire [15:0]   sd_data,    // 16 bit bidirectional data bus
 	output reg [12:0]   sd_addr,    // 13 bit multiplexed address bus
 	output     [1:0]    sd_dqm,     // two byte masks
 	output reg [1:0]    sd_ba,      // two banks
@@ -47,11 +49,20 @@ module sdram
 	output              ram_ready,  // 1 = dout holds valid data for addr
 	output              write_ready, // 1 = a write to addr reached CAS this slot
 	output reg [25:0]   dout_addr,
-	output reg          dout_valid
+	output reg          dout_valid,
+	output              legacy_ready, // slot accepts oe or we on this edge
+
+	input               scan_valid,  // hold valid and address through scan_ready
+	input               scan_urgent, // may rise while a request is pending
+	input [25:0]        scan_addr,
+	output              scan_ready,
+	output reg [15:0]   scan_data,
+	output reg          scan_beat_valid,
+	output reg          scan_done    // asserted with the eighth valid beat
 );
 
-localparam RASCAS_DELAY   = 3'd2;   // tRCD=20ns -> 3 cycles@128MHz
-localparam BURST_LENGTH   = 3'b000; // 000=1, 001=2, 010=4, 011=8
+localparam RASCAS_DELAY   = 3'd2;
+localparam BURST_LENGTH   = ENABLE_SCAN ? 3'b011 : 3'b000;
 localparam ACCESS_TYPE    = 1'b0;   // 0=sequential, 1=interleaved
 localparam CAS_LATENCY    = 3'd2;   // 2/3 allowed
 localparam OP_MODE        = 2'b00;  // only 00 (standard operation) allowed
@@ -64,19 +75,20 @@ localparam MODE = { 3'b000, NO_WRITE_BURST, OP_MODE, CAS_LATENCY, ACCESS_TYPE, B
 // ------------------------ cycle state machine ------------------------
 // ---------------------------------------------------------------------
 
-// The state machine runs at 128Mhz synchronous to the 8 Mhz chipset clock.
-// It wraps from T15 to T0 on the rising edge of clk_8
+// Eight 65 MHz memory clocks per chipset slot.
 
 localparam STATE_FIRST     = 3'd0;   // first state in cycle
 localparam STATE_CMD_START = 3'd0;   // state in which a new command can be started
 localparam STATE_CMD_CONT  = STATE_CMD_START  + RASCAS_DELAY; // command can be continued
-localparam STATE_READ      = STATE_CMD_CONT + CAS_LATENCY + 4'd2;  // +2 for 65MHz margin (was +1)
+// Sample BL8 one controller edge after the CL2 SDRAM edge. Delaying
+// another clock would sample the next beat. Keep legacy publication at T6.
+localparam STATE_BURST_READ = STATE_CMD_CONT + CAS_LATENCY + 3'd1;
+localparam STATE_READ       = STATE_BURST_READ + 3'd1;
 localparam STATE_LAST      = 3'd7;  // last state in cycle
 
-reg [2:0] t;
+reg [2:0] t = STATE_FIRST;
 always @(posedge clk_64) begin
-	// 128Mhz counter synchronous to 8 Mhz clock
-	// force counter to pass state 0 exactly after the rising edge of clk_8
+	// Align state 0 to the rising edge of clk_8.
 	if(((t == STATE_LAST)  && ( clk_8 == 0)) ||
 		((t == STATE_FIRST) && ( clk_8 == 1)) ||
 		((t != STATE_LAST) && (t != STATE_FIRST)))
@@ -172,24 +184,56 @@ reg [25:0] addr_latch;
 // was merely mis-timed. dout_addr/dout_valid record which address `dout` currently
 // holds; any write invalidates it, so a read can never return pre-write data.
 reg        write_valid;
+reg [15:0] sd_drive;
+assign sd_data = sd_drive;
 assign ram_ready = dout_valid && (dout_addr == addr);
 assign write_ready = write_valid && (addr_latch == addr);
+
+// A burst occupies two slots. The second aligned burst of an unaligned
+// request arbitrates again, so neither half can cross a row or chip.
+reg scan_busy, scan_split, scan_second;
+reg [3:0] scan_cycle;
+reg [25:0] scan_block;
+reg [2:0] scan_offset;
+reg [1:0] scan_run;
+reg [7:0] refresh_age;
+reg [15:0] legacy_read_data;
+
+wire slot_start = !init && (reset == 0) && (t == STATE_CMD_START) && !scan_busy;
+wire legacy_req = oe || we;
+// Force refresh at 224 clocks, or 232 if a burst spans that slot.
+// Consecutive refreshes alternate chips, bounding each chip at 464 clocks.
+wire refresh_due = ENABLE_SCAN && (refresh_age >= 8'd223);
+wire choose_scan = ENABLE_SCAN && (scan_split || scan_valid) &&
+                   (!legacy_req || (scan_urgent && scan_run < 2));
+assign scan_ready = slot_start && !refresh_due && choose_scan && !scan_split;
+assign legacy_ready = slot_start && !refresh_due && !choose_scan;
+
+wire [25:0] next_block = scan_split ? scan_block + 26'd8 : {scan_addr[25:3], 3'b000};
+wire [2:0] beat = scan_cycle[2:0] - STATE_BURST_READ;
 
 always @(posedge clk_64) begin
 	sd_cmd <= CMD_INHIBIT;  // default: idle (with nCS=1: INHIBIT to chip 0,
 	sd_cs_r <= 1'b1;        // NOP to a 128MB module's inverted-nCS chip 1)
-	sd_data <= 16'bZZZZZZZZZZZZZZZZ;
+	sd_drive <= 16'hzzzz;
+	scan_beat_valid <= 1'b0;
+	scan_done <= 1'b0;
 
-	if(reset != 0) begin
+	if(init || reset != 0) begin
 		dout_valid <= 1'b0;
 		write_valid <= 1'b0;
+		{oe_latch, we_latch} <= 2'b00;
+		scan_busy <= 1'b0;
+		scan_split <= 1'b0;
+		scan_run <= 2'd0;
+		refresh_age <= 8'd0;
 		// init ladder, one command slot per chipset cycle (~123ns apart), run
 		// for BOTH chips of a 128MB module (even slot = chip 0, odd = chip 1;
 		// on 32/64MB modules the chip-1 slots land on a deselected nCS and are
 		// inert): 1023..67 = NOP wait, 66/65 = PRECHARGE ALL, 58..43 = 8x AUTO
 		// REFRESH each, 4/3 = LOAD MODE. Same-chip commands are >=246ns apart,
 		// so tRP/tRFC/tMRD are satisfied by orders of magnitude.
-		if(t == STATE_CMD_START) begin
+		if(!init && t == STATE_CMD_START) begin
 
 			if(reset == 66 || reset == 65) begin
 				sd_cmd <= CMD_PRECHARGE;
@@ -210,15 +254,49 @@ always @(posedge clk_64) begin
 
 		end
 	end else begin
+		if (ENABLE_SCAN && refresh_age != 8'hff) refresh_age <= refresh_age + 8'd1;
+
+		if (scan_busy) begin
+			scan_cycle <= scan_cycle + 4'd1;
+			if (scan_cycle == STATE_CMD_CONT) begin
+				sd_cmd <= CMD_READ;
+				sd_cs_r <= scan_block[25];
+				sd_addr <= {2'b00, 1'b1, scan_block[24], scan_block[22], scan_block[7:0]};
+			end
+			if (scan_cycle >= STATE_BURST_READ) begin
+				if (scan_second ? (beat < scan_offset) : (beat >= scan_offset)) begin
+					scan_data <= sd_data;
+					scan_beat_valid <= 1'b1;
+					scan_done <= scan_second ? (beat == scan_offset - 3'd1)
+					                        : (beat == 3'd7 && !scan_split);
+				end
+				if (beat == 3'd7) scan_busy <= 1'b0;
+			end
+		end
+
 		// normal operation
 
 		// RAS phase
 		// -------------------  cpu/chipset read/write ----------------------
-		if(t == STATE_CMD_START) begin
+		if(slot_start) begin
 			write_valid <= 1'b0;
-			{oe_latch, we_latch} <= {oe, we};
-			if (we) dout_valid <= 1'b0;   // a write invalidates the read-data cache
-			if (we || oe) begin
+			{oe_latch, we_latch} <= 2'b00;
+			if (!refresh_due && choose_scan) begin
+				scan_busy <= 1'b1;
+				scan_cycle <= 4'd1;
+				scan_block <= next_block;
+				scan_second <= scan_split;
+				scan_split <= !scan_split && (scan_addr[2:0] != 0);
+				if (!scan_split) scan_offset <= scan_addr[2:0];
+				if (scan_run < 2) scan_run <= scan_run + 2'd1;
+				sd_cmd <= CMD_ACTIVE;
+				sd_cs_r <= next_block[25];
+				sd_addr <= {next_block[23], next_block[19:8]};
+				sd_ba <= next_block[21:20];
+			end else if (legacy_ready && legacy_req) begin
+				{oe_latch, we_latch} <= {oe && !we, we};
+				if (we) dout_valid <= 1'b0;
+				scan_run <= 2'd0;
 				// Capture the access address NOW for the CAS column (see the
 				// addr_latch comment above). A12 = addr[23] (13th row bit);
 				// nCS level = addr[25] picks the chip on 128MB modules.
@@ -229,14 +307,12 @@ always @(posedge clk_64) begin
 				sd_ba <= addr[21:20];
 		// ------------------------ no access --------------------------
 			end else begin
-				// Idle slot: refresh, alternating chips so BOTH chips of a
-				// 128MB module get their full 8192/64ms cadence (a chip-1
-				// refresh is inert on 32/64MB modules). The CPU can hold at
-				// most 3 of 4 slots, so each chip still refreshes at least
-				// every ~1us — an ~8x margin over the 7.8us requirement.
+				// Refresh alternates chips. A chip 1 command is inert on
+				// single-chip modules.
 				sd_cmd <= CMD_AUTO_REFRESH;
 				sd_cs_r <= rfsh_chip;
 				rfsh_chip <= ~rfsh_chip;
+				refresh_age <= 8'd0;
 			end
 		end
 
@@ -247,22 +323,30 @@ always @(posedge clk_64) begin
 			write_valid <= we_latch;
 			sd_cmd <= we_latch?CMD_WRITE:CMD_READ;
 			sd_cs_r <= addr_latch[25];   // same chip as the ACTIVE row
-			if (we_latch) sd_data <= din;
+			if (we_latch) sd_drive <= din;
 			// always return both bytes in a read. The cpu may not
 			// need it, but the caches need to be able to store everything
-			// Column: A10=1 (auto precharge), A9=addr[24] (the 10th column
+			// Column: A10 selects auto precharge, A9=addr[24] (the 10th column
 			// bit on 64MB+ chips; always 0 for accesses below 32MB, so 32MB
 			// MT48LC16M16 modules are unaffected).
-			sd_addr <= { we_latch ? ~ds : 2'b00, 1'b1, addr_latch[24],
-			             addr_latch[22], addr_latch[7:0] };  // auto precharge
+			sd_addr <= {we_latch ? ~ds : 2'b00, !ENABLE_SCAN || we_latch,
+			            addr_latch[24], addr_latch[22], addr_latch[7:0]};
 		end
 
 		// Data ready: latch dout AND publish it as valid for addr_latch, so the
 		// RAM-read DTACK in MacIIvi.sv only fires once this read has truly completed.
+		if (ENABLE_SCAN && t == STATE_BURST_READ && oe_latch)
+			legacy_read_data <= sd_data;
 		if (t == STATE_READ && oe_latch) begin
-			dout       <= sd_data;
+			dout       <= ENABLE_SCAN ? legacy_read_data : sd_data;
 			dout_addr  <= addr_latch;
 			dout_valid <= 1'b1;
+			if (ENABLE_SCAN) begin
+				// Close a legacy BL8 read after its first captured word.
+				sd_cmd <= CMD_PRECHARGE;
+				sd_cs_r <= addr_latch[25];
+				sd_addr <= 13'd0;
+			end
 		end
 
 	end

@@ -1,6 +1,6 @@
 `timescale 1ns/1ps
 
-module tb_sdram_transactions;
+module tb_sdram_transactions #(parameter SCAN = 0);
     localparam [25:0] CARD = 26'h0100000, RAM = 26'h0380000,
                       LEGACY = 26'h0180000, FLOPPY = 26'h0280000;
     localparam LINE_WORDS = 320, LINE_CLOCKS = 1859, REFRESH_LIMIT = 500;
@@ -27,12 +27,21 @@ module tb_sdram_transactions;
     wire [15:0] dq, dout;
     wire ram_ready, write_ready, dout_valid;
     wire [25:0] dout_addr;
+    wire legacy_ready;
+    reg scan_valid = 0;
+    reg [25:0] scan_addr = 0;
+    wire scan_ready, scan_beat_valid, scan_done;
+    wire [15:0] scan_data;
+    wire scan_urgent;
 
-    sdram dut (
+    sdram #(.ENABLE_SCAN(SCAN)) dut (
         .clk_64(clk), .clk_8(!phase[2]), .init(init),
         .addr(addr), .din(din), .ds(ds), .oe(oe), .we(we),
         .dout(dout), .ram_ready(ram_ready), .write_ready(write_ready),
-        .dout_addr(dout_addr), .dout_valid(dout_valid),
+        .dout_addr(dout_addr), .dout_valid(dout_valid), .legacy_ready(legacy_ready),
+        .scan_valid(scan_valid), .scan_addr(scan_addr), .scan_urgent(scan_urgent),
+        .scan_ready(scan_ready), .scan_data(scan_data),
+        .scan_beat_valid(scan_beat_valid), .scan_done(scan_done),
         .sd_clk(sd_clk), .sd_data(dq), .sd_addr(sd_addr), .sd_dqm(sd_dqm),
         .sd_ba(sd_ba), .sd_cs(sd_cs), .sd_ras(sd_ras), .sd_cas(sd_cas), .sd_we(sd_we)
     );
@@ -72,7 +81,7 @@ module tb_sdram_transactions;
                         $fatal(1, "Invalid cold precharge at %0t", $realtime);
                     if (first_command == 0) first_command = clocks;
                 end
-                9: if (command !== 3'b000 || sd_addr !== 13'h220)
+                9: if (command !== 3'b000 || sd_addr !== (SCAN ? 13'h223 : 13'h220))
                     $fatal(1, "Invalid cold mode on chip %d", chip);
                 default: if (command !== 3'b001)
                     $fatal(1, "Expected eight cold refreshes on chip %d", chip);
@@ -86,6 +95,8 @@ module tb_sdram_transactions;
         #0.001;
     endtask
 
+    integer longest_legacy_wait = 0;
+
     // Enter and leave each transaction at a slot boundary. Change write data
     // and strobes after ACTIVE to exercise the live inputs at CAS.
     task automatic transact(
@@ -95,14 +106,22 @@ module tb_sdram_transactions;
         input [1:0] lanes,
         input bit borrow
     );
-        integer reads_before, writes_before;
+        integer reads_before, writes_before, request_time;
         begin
             if (phase != 0) $fatal(1, "Driver lost slot alignment");
-            reads_before = model.reads;
-            writes_before = model.writes;
             addr = target;
             oe = !write_op;
             we = write_op;
+            request_time = clocks;
+            #0.001;
+            while (!legacy_ready) begin
+                repeat (8) tick();
+                if (clocks - request_time > 64) $fatal(1, "Legacy %h starved", target);
+            end
+            if (clocks - request_time > longest_legacy_wait)
+                longest_legacy_wait = clocks - request_time;
+            reads_before = model.reads;
+            writes_before = model.writes;
             tick();
             if (write_ready !== 1'b0 || (write_op && ram_ready !== 1'b0))
                 $fatal(1, "Stale ready after ACTIVE at %h", target);
@@ -142,6 +161,15 @@ module tb_sdram_transactions;
     // Same ordered beat/deadline checks for single words and streamed words.
     localparam [25:0] LINE_BASE = CARD + 26'h0f8;
     integer line_start, beats;
+    integer accepted = 0, completed = 0, burst_beats = 0;
+    integer last_beat, split_beat;
+    integer worst_line = 0;
+    integer stress_ops;
+    bit streaming, contending, unaligned_line, waited_with_slack;
+    assign scan_urgent = streaming && contending &&
+        ((LINE_CLOCKS - (clocks - line_start)) <=
+         ((LINE_WORDS - (beats / 8) * 8) / 8) * (unaligned_line ? 40 : 20) + 112);
+
     function automatic [15:0] pattern(input integer word_index);
         pattern = 16'h7a00 + word_index;
     endfunction
@@ -153,11 +181,105 @@ module tb_sdram_transactions;
         end
     endtask
 
+    always @(posedge clk) begin
+        if (scan_valid && scan_ready) begin
+            if (!streaming || accepted != completed)
+                $fatal(1, "Unexpected scan acceptance");
+            if (contending && !scan_urgent)
+                $fatal(1, "Scan displaced legacy traffic with slack");
+            accepted = accepted + 1;
+            burst_beats = 0;
+            split_beat = 8 - scan_addr[2:0];
+        end else if (scan_valid && !scan_urgent && contending) begin
+            waited_with_slack = 1;
+        end
+        #0.002;
+        if (scan_done && !scan_beat_valid) $fatal(1, "Scan done without data");
+        if (scan_beat_valid) begin
+            if (!streaming || accepted != completed + 1)
+                $fatal(1, "Scan data without outstanding acceptance");
+            if (burst_beats != 0 && burst_beats != split_beat && clocks != last_beat + 1)
+                $fatal(1, "Bubble inside a physical scan burst");
+            last_beat = clocks;
+            line_beat(scan_data);
+            burst_beats = burst_beats + 1;
+            if (scan_done !== (burst_beats == 8))
+                $fatal(1, "Scan completion at beat %0d", burst_beats);
+            if (scan_done) completed = completed + 1;
+        end
+    end
+
     task automatic line_beat(input [15:0] data);
         begin
             if (beats >= LINE_WORDS || data !== pattern(beats))
                 $fatal(1, "Bad line beat %0d: %h expected %h", beats, data, pattern(beats));
             beats = beats + 1;
+        end
+    endtask
+
+    task automatic scan_line(input [25:0] base, input bit stress, input integer start_phase);
+        integer word_index, chunk, request, physical_before;
+        begin
+            for (word_index = 0; word_index < LINE_WORDS; word_index = word_index + 1)
+                transact(1, base + word_index, pattern(word_index), 3, 0);
+            if (!stress) idle_slot();
+            repeat (start_phase) tick();
+            begin_line();
+            physical_before = model.burst_reads;
+            accepted = 0;
+            completed = 0;
+            stress_ops = 0;
+            waited_with_slack = 0;
+            unaligned_line = |base[2:0];
+            streaming = 1;
+            contending = stress;
+            fork
+                begin
+                    for (chunk = 0; chunk < LINE_WORDS / 8; chunk = chunk + 1) begin
+                        scan_addr = base + 8 * chunk;
+                        scan_valid = 1;
+                        while (accepted <= chunk) tick();
+                        scan_valid = 0;
+                        // Change the address immediately after acceptance.
+                        scan_addr = 26'h3ffffff;
+                        while (completed <= chunk) tick();
+                    end
+                    end_line(LINE_WORDS, 1);
+                    if (clocks - line_start > worst_line) worst_line = clocks - line_start;
+                    streaming = 0;
+                    contending = 0;
+                end
+                begin
+                    // Replay a held request across any displaced slots.
+                    // Each group mixes CPU and one disk or download request.
+                    if (stress) begin
+                        request = 0;
+                        while (phase != 0) tick();
+                        while (streaming) begin
+                            case (request % 12)
+                                0: transact(1, LEGACY, 16'habcd, 3, 0);
+                                4: transact(0, LEGACY, 16'habcd, 0, 0);
+                                8: transact(1, FLOPPY, 16'h0ca5, 3, 0);
+                                9: transact(0, FLOPPY, 16'h0ca5, 0, 0);
+                                1, 5: transact(1, RAM, 16'h1234, 3, 0);
+                                2, 6: transact(1, RAM, 16'h005a, 1, 0);
+                                3, 7: transact(0, RAM, 16'h125a, 0, 0);
+                                10: transact(1, RAM, 16'hfd00, 2, 0);
+                                11: transact(0, RAM, 16'hfd5a, 0, 0);
+                            endcase
+                            request = request + 1;
+                            stress_ops = stress_ops + 1;
+                        end
+                    end
+                end
+            join
+            if (stress && (!waited_with_slack || stress_ops < 12))
+                $fatal(1, "Insufficient contention");
+            if (model.burst_reads - physical_before != (unaligned_line ? 80 : 40))
+                $fatal(1, "Incorrect physical burst count");
+            $display("Scan %h at phase %0d: %0d requests, %0d concurrent legacy completions",
+                     base, start_phase, completed, stress_ops);
+            while (phase != 0) tick();
         end
     endtask
 
@@ -173,8 +295,6 @@ module tb_sdram_transactions;
 
     integer k, rf0, rf1;
     initial begin
-        // Quartus powers up the uninitialized phase registers to zero.
-        dut.t = 0;
         init_step[0] = 0;
         init_step[1] = 0;
         addr = RAM;
@@ -241,6 +361,23 @@ module tb_sdram_transactions;
         if (max_refresh_gap != 256) $fatal(1, "Unexpected mixed refresh gap %0d", max_refresh_gap);
         $display("Mixed slots: maximum per-chip refresh gap %0d clocks", max_refresh_gap);
 
+        if (SCAN) begin
+            refresh_guard = 1;
+            scan_line(LINE_BASE, 0, 0);
+            scan_line(LINE_BASE, 1, 7);
+            scan_line(LINE_BASE + 1, 1, 6);
+            scan_line(LINE_BASE + 3, 1, 1);
+            scan_line(26'h1fffffd, 1, 4);
+            scan_line(26'h1ffffff, 1, 3);
+            we = 0;
+            oe = 0;
+            repeat (64) tick();
+            $display("Stress: worst fill %0d clocks, margin %0d, refresh gap %0d, legacy wait %0d",
+                     worst_line, LINE_CLOCKS - worst_line, max_refresh_gap, longest_legacy_wait);
+            $display("PASS: SDRAM scan and legacy contention");
+            $finish;
+        end
+
         // Characterize baseline starvation when every extra slot is claimed.
         rf0 = model.refreshes[0];
         rf1 = model.refreshes[1];
@@ -292,7 +429,7 @@ module tb_sdram_transactions;
     end
 
     initial begin
-        repeat (20000) @(posedge clk);
+        repeat (40000) @(posedge clk);
         $fatal(1, "SDRAM bench watchdog");
     end
 endmodule

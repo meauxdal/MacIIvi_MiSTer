@@ -2753,7 +2753,9 @@ module emu
 	end
 	wire sdram_reinit = (sdram_reinit_cnt != 0);
 
-	sdram sdram
+	// Keep fixed-slot service while the MDC displays from BRAM. The scan
+	// scheduler requires CPU and disk clients to honor legacy_ready.
+	sdram #(.ENABLE_SCAN(0)) sdram
 	(
 		// system interface
 		// Full init at config (`!pll_locked`), plus the gated user-reset
@@ -2782,7 +2784,10 @@ module emu
 		.we             ( sdram_we                 ),
 		.oe             ( sdram_oe                 ),
 		.dout           ( sdram_out                ),
-		.ram_ready      ( sdram_ram_ready          )
+		.ram_ready      ( sdram_ram_ready          ),
+		.scan_valid     ( 1'b0 ),
+		.scan_urgent    ( 1'b0 ),
+		.scan_addr      ( 26'd0 )
 `ifdef IIVI_WRITABLE_FLOPPY
 		,.write_ready   ( sdram_write_ready        )
 		,.dout_addr     ( sdram_read_addr          )
