@@ -8,6 +8,14 @@ Target a third model in the MacIIvi core using the shared stock `boot0.rom` and 
 - Check that the faster CPU keeps the existing bus cadence, including DTACK and BERR, PMMU walks, cache fills, SDRAM slots and peripheral clocks. The core currently uses a 32.5 MHz system clock with divided enables. Record that deviation from stock and assess the clock changes needed for closer timing separately.
 - Reuse `verilator/check_models.sh` for the short IIvi and Performa 600 ROM comparison. The existing frame-11 baseline covers early ROM execution. A later board boot to Finder is a separate check.
 
+### Single-cycle audit
+
+Run `quartus_sta -t scripts/check_iivx_timing.tcl` on an existing fit. Inspect `scratch/iivx-sta/ends.txt` for negative setup slack and the detailed reports for path logic. A successful exit means the reports ran.
+
+On the Dec 12 seed-5 fit, 1,875 endpoints missed 30.763 ns at the slow corner. The worst path ran from `micro_state.pmove_decode` through PMMU readback and ALU shift logic to `regfile_shadow[2][29]` (-11.745 ns). The shadow captures only on `decodeOPC`. Entering a simple PMOVE can leave an internal beat on the next edge, but that alone does not prove a shadow write.
+
+Two instruction-cache hits can keep `s_state=0` across phi1 and phi2. With turbo enabled, no pending fill or walker stall, and completed words passing `clkena_lw`, an opcode launch and the following decode can be one clock apart. The worst opcode paths to `exec`, `opcode` enable and `decodeOPC` (-3.498, -3.496 and -1.258 ns) all traverse PMMU readback and `set_Z_error`. Stable RTL selects PMMU data for a current or upcoming PMOVE transfer, while only `div2` tests for zero. Check alternate paths and the reported `exec~6` / `Selector120~0` combinational loop before granting any exception.
+
 ## 2. Trace model detection and bring up the 68882
 
 - Capture the unmodified ROM's model detection and FPU probe on the core's two profiles and with MAME `maciivx` as a reference for the IIvx address map and ROM execution. Capture Gestalt machine type and FPU type on the same clean System installation. The current Performa 600 profile already returns the IIvx box ID `$A55A2015` at `$5FFFFFFC`. Determine which additional inputs distinguish Gestalt 45 from 48 before changing the decoder or assigning another ID. [MAME IIvx driver](https://github.com/mamedev/mame/blob/master/src/mame/apple/maciivx.cpp)
