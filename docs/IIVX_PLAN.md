@@ -1,0 +1,24 @@
+# Macintosh IIvx implementation plan
+
+Target a third model in the MacIIvi core using the shared stock `boot0.rom` and VASP peripherals. A stock IIvx has a 31.3344 MHz 68030 and MC68882, a 15.6672 MHz VASP clock, and a 32 KiB motherboard cache. System software should report Gestalt machine type 48. The IIvi and Performa 600 should report 44 and 45, respectively. [Apple Developer Note, Chapters 1 and 2](https://leopard-adc.pepas.com/documentation/Hardware/Developer_Notes/Macintosh_CPUs-68K_Desktop/Mac_IIvx.pdf)
+
+## 1. Qualify the shared 32 MHz path
+
+- In `rtl/tg68k/tg68k.v`, the Performa 600 enable can advance off-bus work on both phi phases. In `MacIIvi.sdc`, the kernel-wide two-cycle exception assumes phi1 spacing. Run targeted single-cycle TimeQuest reports on the existing fit and check which failing paths can launch and capture on consecutive enabled edges. Narrow exceptions to paths with proven spacing and close timing on paths that can run every cycle. A ROM trace can confirm reachability and behavior. TimeQuest must confirm timing.
+- Check that the faster CPU keeps the existing bus cadence, including DTACK and BERR, PMMU walks, cache fills, SDRAM slots and peripheral clocks. The core currently uses a 32.5 MHz system clock with divided enables. Record that deviation from stock and assess the clock changes needed for closer timing separately.
+- Reuse `verilator/check_models.sh` for the short IIvi and Performa 600 ROM comparison. The existing frame-11 baseline covers early ROM execution. A later board boot to Finder is a separate check.
+
+## 2. Trace model detection and bring up the 68882
+
+- Capture the unmodified ROM's model detection and FPU probe on the core's two profiles and with MAME `maciivx` as a reference for the IIvx address map and ROM execution. Capture Gestalt machine type and FPU type on the same clean System installation. The current Performa 600 profile already returns the IIvx box ID `$A55A2015` at `$5FFFFFFC`. Determine which additional inputs distinguish Gestalt 45 from 48 before changing the decoder or assigning another ID. [MAME IIvx driver](https://github.com/mamedev/mame/blob/master/src/mame/apple/maciivx.cpp)
+- Audit TG68's F-line handling and evaluate reusable 68882 RTL for licensing, resource cost and 68030 coprocessor protocol support. Verify the ROM probe, then validate operand formats, extended precision and rounding, exception handling, and `FSAVE`/`FRESTORE` against known results. Preserve missing-coprocessor behavior in the existing profiles. Enable the FPU by default for IIvx when its tests pass.
+
+## 3. Model and fit the 32 KiB motherboard cache
+
+- Use Apple and board evidence to establish address coverage, cache inhibit, fill and write policy, and reset behavior. Apple documents three CPU cycles for a ROM hit and eight for a miss, write-through RAM with eight-cycle writes, and no burst transfers or snooping. Implement this at the physical memory interface and verify interaction with the 68030's existing L1 caches and PMMU. Test RAM and ROM hits, conflicts, byte and word writes, overlay/reset, and cache-inhibited accesses to I/O and VRAM. Measure L2 cycle counts with L1 disabled and validate with L1 enabled. [Apple Developer Note, Chapter 1](https://leopard-adc.pepas.com/documentation/Hardware/Developer_Notes/Macintosh_CPUs-68K_Desktop/Mac_IIvx.pdf)
+- The Dec 12 seed-5 fit used 40,728 of 41,910 ALMs and 536 of 553 M10Ks. Thirty-two KiB of data alone takes at least 26 M10Ks if stored entirely in block RAM, before tags and packing overhead. Measure the FPU and cache costs together. Evaluate the existing SDRAM-backed MDC path for M10K headroom once its timing and graphics checks pass.
+
+## 4. Add and validate the model selection
+
+- Keep the existing `Model` values on status bit 1 and keep selection reset-applied. Verify unused status bits and MiSTer menu encoding before choosing how to expose IIvx. Check `Changes pending`, Apply and old saved `.CFG` files. Bump the config version if an existing assignment must move. Add the matching Verilator selection and document the model when it is ready.
+- Release gate: fit with timing closed on all valid CPU enables, verify cold and warm boots on MiSTer, and reach Finder on System 7.1 with Enabler 001 and System 7.5.5. Check Gestalt machine type 48, the 68882 probe and arithmetic, and cache timing and correctness. Smoke-test built-in and NuBus video, ADB, floppy, and SCSI/CD. Repeat the short ROM and board boot checks for IIvi and Performa 600 with their saved selections.
