@@ -70,16 +70,16 @@ module emu
 		"MacIIvi;UART57600:115200,MIDI;",
 `ifdef IIVI_WRITABLE_FLOPPY
 `ifdef IIVI_NO_MOOF
-		"S6,DSKIMGIMADC4,Floppy;",
+		"S6,DSKIM*DC*,Floppy;",
 `else
-		"S6,DSKIMGIMADC4MO*,Floppy;",
+		"S6,DSKIM*DC*MO*,Floppy;",
 `endif
 		"OJ,Floppy Write Protect,Off,On;",
 `else
 `ifdef IIVI_NO_MOOF
-		"F1,DSKIMGIMADC4,Floppy;",
+		"F1,DSKIM*DC*,Floppy;",
 `else
-		"F1,DSKIMGIMADC4MO*,Floppy;",
+		"F1,DSKIM*DC*MO*,Floppy;",
 `endif
 `endif
 		"SC0,IMGVHDHDA,SCSI disk (ID 0);",
@@ -94,7 +94,7 @@ module emu
 		"-;",
 		"P2,Video;",
 		// Aspect ratio and scale only steer the scaler, so they act at once.
-		"P2OA,Monitor,640x480 VGA,512x384 12-inch;",
+		"P2OA,Monitor,640x480,512x384;",
 		"P2O78,Aspect ratio,Original,Full Screen,[ARC1],[ARC2];",
 		"P2OCD,Scale,Normal,V-Integer,Narrower HV-Integer,Wider HV-Integer;",
 
