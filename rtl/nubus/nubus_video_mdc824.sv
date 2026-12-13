@@ -157,6 +157,8 @@ module nubus_video_mdc824 #(
     initial begin
         for (ci = 0; ci < 256; ci = ci + 1)
             clut[ci] = {ci[7:0], ci[7:0], ci[7:0]};  // default grayscale ramp
+        clut[0] = 24'hEEEEEE;
+        clut[1] = 24'h222222;
     end
 
     // ========================================================================
@@ -213,7 +215,6 @@ module nubus_video_mdc824 #(
     reg [31:0] pal_wr;        // palette write accumulator (R,G,B byte sequence)
     reg [1:0]  pal_cnt;       // 0->R, 1->G, 2->B
     reg        vblank_enable;
-    reg        beam_toggle;   // CRTC beam-position read toggles 0<->4
 
     // ---- Monitor sense (Snow MacMonitor::sense codes):
     //   Macintosh 14" hi-res (640x480) = [6,2,4,6]
@@ -292,6 +293,12 @@ module nubus_video_mdc824 #(
     reg [10:0] v_cnt;
     reg vga_hs_reg, vga_vs_reg;
     reg blanking;
+
+    // Active-low vertical phases. The declaration ROM polls bit 2 for VSYNC.
+    wire [3:0] vertical_phase = (v_cnt < v_res)        ? 4'hE :
+                                (v_cnt < v_sync_start) ? 4'h7 :
+                                (v_cnt < v_sync_end)   ? 4'hB : 4'hD;
+    wire [7:0] beam_status = {2'b00, h_cnt >= h_res, 1'b0, vertical_phase};
 
     always @(posedge clk) begin
         if (reset) begin
@@ -457,14 +464,10 @@ module nubus_video_mdc824 #(
             else if (ba == 16'h0202) rd_reg_byte = palette_addr[15:8];
             else if (ba == 16'h0203) rd_reg_byte = palette_addr[7:0];
             else if (ba == 16'h020B) rd_reg_byte = ramdac_ctrl;
-            else if (ba >= 16'h01C0 && ba <= 16'h01C3) rd_reg_byte = beam_toggle ? 8'd0 : 8'd4;
+            else if (ba == 16'h01C3) rd_reg_byte = beam_status;
             else rd_reg_byte = 8'h00;  // includes 0x01C4-0x01CF (must read 0)
         end
     endfunction
-
-    wire [15:0] reg_word_addr_even = {addr[15:1], 1'b0};
-    wire [15:0] reg_read_data = {rd_reg_byte(reg_word_addr_even),
-                                 rd_reg_byte({addr[15:1], 1'b1})};
 
     // ---- Register write (one byte lane) ------------------------------------
     task automatic wr_reg_byte(input [15:0] ba, input [7:0] v);
@@ -497,7 +500,10 @@ module nubus_video_mdc824 #(
                 16'h0200: palette_addr[31:24] <= v;
                 16'h0201: palette_addr[23:16] <= v;
                 16'h0202: palette_addr[15:8]  <= v;
-                16'h0203: palette_addr[7:0]   <= v;
+                16'h0203: begin
+                    palette_addr[7:0] <= v;
+                    pal_cnt <= 2'd0;
+                end
                 16'h0207: begin
                     // palette byte sequence: R, G, B -> commit on 3rd
                     if (pal_cnt == 2'd2) begin
@@ -559,7 +565,6 @@ module nubus_video_mdc824 #(
             pal_wr <= 32'd0;
             pal_cnt <= 2'd0;
             vblank_enable <= 1'b0;
-            beam_toggle <= 1'b0;
         end else begin
             if (ack_delay > 3'd0)
                 ack_delay <= ack_delay - 3'd1;
@@ -648,11 +653,8 @@ module nubus_video_mdc824 #(
                         end
                         // ---- Register read ----
                         else if (rw_n && addr_is_regs) begin
-                            data_out <= reg_read_data;
-                            // CRTC beam-position read toggles on access to 0x1C3
-                            // (word at 0x01C2 / byte 0x01C3 share addr[15:1]==0xE1)
-                            if (addr[15:1] == 15'h00E1)
-                                beam_toggle <= ~beam_toggle;
+                            data_out <= {rd_reg_byte({addr[15:1], 1'b0}),
+                                         rd_reg_byte({addr[15:1], 1'b1})};
                             ack_delay <= 3'd2;
                         end
                         // ---- ROM read (lane 3, not inverted) ----
@@ -809,8 +811,7 @@ module nubus_video_mdc824 #(
     end
 
     wire pixel_valid = !blanking_d && scan_pixel_valid;
-    wire mono_mode = DEFAULT_MONOCHROME || monochrome || (mode == 2'd0);
-    // 1bpp (and forced mono): bit clear -> light (0xEE), set -> dark (0x22).
+    wire mono_mode = DEFAULT_MONOCHROME || monochrome;
     wire [7:0] mono_pixel = pixel_idx[0] ? 8'h22 : 8'hEE;
     assign vga_r = pixel_valid ? (mono_mode ? mono_pixel : clut[pixel_idx][7:0])   : 8'd0;
     assign vga_g = pixel_valid ? (mono_mode ? mono_pixel : clut[pixel_idx][15:8])  : 8'd0;

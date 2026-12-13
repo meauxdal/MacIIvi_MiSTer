@@ -17,6 +17,7 @@ module mdc_bench;
     reg [13:0] rom_waddr = 0;
     reg [15:0] rom_wdata = 0;
 
+    reg monitor_512 = 0;
     // CPU-side signals
     reg  [31:0] addr = 0;
     reg  [15:0] data_in = 16'h0000;
@@ -56,7 +57,7 @@ module mdc_bench;
         .vram_scan_addr(vram_scan_addr), .vram_scan_rd(vram_scan_rd),
         .vram_scan_data(vram_scan_data),
         .rom_wr(rom_wr), .rom_waddr(rom_waddr), .rom_wdata(rom_wdata),
-        .overlay_en(1'b0), .monochrome(1'b0), .monitor_512(1'b0),
+        .overlay_en(1'b0), .monochrome(1'b0), .monitor_512(monitor_512),
         .ce_pixel(),
         .dbg_video_en(), .dbg_vram_wr_cnt(), .dbg_vram_fetch_cnt(),
         .dbg_irq_cnt(), .dbg_ack_cnt(), .dbg_vblank_enable(dbg_vbl_en)
@@ -140,6 +141,29 @@ module mdc_bench;
                          tag, a, rd_val, want);
                 errors = errors + 1;
             end
+        end
+    endtask
+
+    task check_beam(input integer x, y, input [7:0] status);
+        begin
+            @(negedge clk);
+            card.h_cnt = x;
+            card.v_cnt = y;
+            bus_read_q(32'hFE2001C2, 2'b11);
+            expect16(32'hFE2001C2, {8'h00, status}, "beam");
+        end
+    endtask
+
+    task wait_sync_bit(input expected);
+        integer polls;
+        begin
+            polls = 0;
+            do begin
+                bus_read_q(32'hFE2001C3, 2'b01);
+                polls = polls + 1;
+            end while (rd_val[2] !== expected && polls < 1024);
+            if (rd_val[2] !== expected || rd_val === 16'hDEAD)
+                $fatal(1, "VSYNC poll failed: bit 2 expected %b", expected);
         end
     endtask
 
@@ -332,23 +356,47 @@ module mdc_bench;
             bus_write_q(32'hFE20013C, 16'h0000, 2'b11);
             bus_write_q(32'hFE20013E, 16'h0006, 2'b11);
 
-            // (6) CRTC beam-position: two reads of $2001C2 must differ
-            //     (toggles 4 <-> 0 so the driver sees a moving beam).
-            begin
-                reg [15:0] beam_first;
-                bus_read_q(32'hFE2001C2, 2'b11);
-                beam_first = rd_val;
-                bus_read_q(32'hFE2001C2, 2'b11);
-                if (rd_val === beam_first) begin
-                    $display("PINIT FAIL beam-toggle: stuck at %04x", rd_val);
-                    errors = errors + 1;
-                end
+            // ROM $7BD8 polls bit 2 for 1 -> 0 -> 1 across vertical sync.
+            for (integer small_screen = 0; small_screen < 2; small_screen++) begin
+                monitor_512 = small_screen;
+                bus_read_q(32'hFE2001C0, 2'b11);
+                expect16(32'hFE2001C0, 0, "beam-hi");
+                check_beam(0, 0, 8'h0E);
+                bus_read_q(32'hFE2001C3, 2'b01);
+                expect16(32'hFE2001C3, 16'h000E, "beam-stable");
+                check_beam(small_screen ? 512 : 640, 0, 8'h2E);
+                check_beam(0, small_screen ? 384 : 480, 8'h07);
+                wait_sync_bit(1);
+                wait_sync_bit(0);
+                wait_sync_bit(1);
+                check_beam(0, small_screen ? 385 : 483, 8'h0B);
+                check_beam(0, small_screen ? 388 : 486, 8'h0D);
             end
+            monitor_512 = 0;
+
+            // A new address abandons an incomplete RGB triplet.
+            bus_write_q(32'hFE200202, 16'h0010, 3);
+            bus_write_q(32'hFE200206, 16'h00AA, 3);
+            bus_write_q(32'hFE200203, 16'h0000, 1);
+            bus_write_q(32'hFE200206, 16'h0012, 3);
+            bus_write_q(32'hFE200206, 16'h0034, 3);
+            bus_write_q(32'hFE200206, 16'h0056, 3);
+            bus_read_q(32'hFE200202, 3);
+            expect16(32'hFE200202, 1, "palette increment");
+            check_beam(0, 0, 8'h0E);
+            force card.vram_byte = 0;
+            @(negedge clk);
+            if ({card.vga_r, card.vga_g, card.vga_b} !== 24'h123456) begin
+                $display("FAIL 1bpp palette: entry=%h rgb=%h", card.clut[0],
+                         {card.vga_r, card.vga_g, card.vga_b});
+                errors = errors + 1;
+            end
+            release card.vram_byte;
 
             if (errors == pinit_errors_at_start)
-                $display("PINIT PASS: sense, reg $300, 1MB sizing probe (tail), BRAM/tail boundary, ext RMW, beam toggle");
+                $display("PINIT PASS: sense, reg $300, sizing, BRAM/tail boundary, ext RMW, beam, palette");
             else
-                $display("PINIT: %0d ERRORS", errors - pinit_errors_at_start);
+                $fatal(1, "PINIT: %0d ERRORS", errors - pinit_errors_at_start);
         end
 
         $display("DONE");
