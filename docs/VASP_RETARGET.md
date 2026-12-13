@@ -170,16 +170,13 @@ table at $4084AB4A (disassembly-verified):
 
 | boxID & 7 | BoxFlag | Machine |
 |---|---|---|
-| 5 ($A55A2015) | $2A | Macintosh IIvx (32MHz, 68882, 32KB L2 — NOT this core yet) |
-| 6 ($A55A2016) | $26 | **Macintosh IIvi** (also the fallback for unknown IDs) |
-| 7 ($A55A2017) | $31 | **Performa 600** |
+| 1 ($A55A2011) | $27 | Performa 600 (45) |
+| 5 ($A55A2015) | $2A | Macintosh IIvx (48) |
+| 6 ($A55A2016) | $26 | Macintosh IIvi (44) |
 
-The OSD "Machine" option (status[4], reset-applied) switches the box-ID
-between IIvi and P600. Both run the IIvi 16MHz CPU clock for now — the
-P600's 32MHz CPU mode is tracked as follow-up work (the 16-bit 16MHz bus
-is identical on real hardware; only internal CPU cycles differ). An IIvx
-mode would additionally need the FPU (deliberately omitted, decision D2)
-and the L2 model, so it stays out of scope.
+The stock ROM adds 6 to BoxFlag at $40816AEC to get the Gestalt machine
+type. The OSD Model bit (status[1]) selects IIvi or P600 on reset.
+P600 also enables the faster off-bus CPU cycles.
 
 ## What carries over UNCHANGED
 

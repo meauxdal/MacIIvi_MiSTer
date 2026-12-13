@@ -269,9 +269,7 @@ module emu
 	                               status[24] | ~status[26], status[24] | status[26],
 	                               status[24], osd_pending};
 
-	// Model drives both the box ID ($A55A2016 IIvi / $A55A2015 IIvx-family
-	// P600) and tg68k's cpu_turbo: a 32 MHz core on the 16 MHz bus, with phi,
-	// E/VIA pacing and every peripheral rate untouched, like the real P600.
+	// Model selects the box ID and CPU speed. The bus stays at 16 MHz.
 	wire [2:0] status_mem     = cfg[4:2];
 	wire       status_machine = cfg[1];     // 0 = IIvi 16MHz, 1 = P600 32MHz
 
@@ -2292,7 +2290,7 @@ module emu
 		.selectPseudoVIA(selectPseudoVIA),
 		.pseudovia_data_in(pseudovia_dout),
 		.selectBoxID(selectBoxID),
-		.machine_p600(status_machine),   // OSD Machine (O1), reset-latched: box-ID $A55A2015 (IIvx) when P600
+		.machine_p600(status_machine),
 		.selectUnmapped(selectUnmapped),
 		
 		// peripherals

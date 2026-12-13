@@ -29,7 +29,7 @@ The `exec~6` / `Selector120~0` loop feeds back through `pmmu_dn_read_wait`, `exe
 
 ## 2. Trace model detection and bring up the 68882
 
-- Capture the unmodified ROM's model detection and FPU probe on the core's two profiles and with MAME `maciivx` as a reference for the IIvx address map and ROM execution. Capture Gestalt machine type and FPU type on the same clean System installation. The current Performa 600 profile already returns the IIvx box ID `$A55A2015` at `$5FFFFFFC`. Determine which additional inputs distinguish Gestalt 45 from 48 before changing the decoder or assigning another ID. [MAME IIvx driver](https://github.com/mamedev/mame/blob/master/src/mame/apple/maciivx.cpp)
+- Reserve `$A55A2015` for IIvx. The [stock ROM mapping](VASP_RETARGET.md#machine-variants-one-board-one-rom-three-personalities) gives Gestalt 45 for the P600 decoder's `$A55A2011`. Verify boot and machine and FPU types on the same clean System installation. Use [MAME maciivx](https://github.com/mamedev/mame/blob/master/src/mame/apple/maciivx.cpp) as a reference for the IIvx address map and ROM probe.
 - Evaluate `MacSE30_MiSTer_db0` at `d3f03a8` for licensing and fit. Compare its TG68 CpID 1 handling and `rtl/se30_machine.v` bus wiring alongside `rtl/fpu/se30_fpu*.v`. Review `sim/cpfpu` and `sim/fpu` for reusable tests. Verify the ROM probe, operand formats, extended precision, rounding, exceptions and `FSAVE`/`FRESTORE`. Preserve missing-coprocessor behavior in the existing profiles. Enable the FPU by default for IIvx when its tests pass.
 
 ## 3. Model and fit the 32 KiB motherboard cache
