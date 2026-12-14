@@ -5,7 +5,8 @@ module iivi_post_trace (
 	output box, ink,
 	output reg failed
 );
-	// ROM $4957EB49 branches here with the test in D7 and detail in D6.
+	// ROM $4957EB49: POST failure ($48DEA, test in D7, detail in D6) or Sad
+	// Mac entry ($2310; from $2826 on SysError, D6 = DSErrCode).
 	// Keep the first failure across Egret retries until a system reset.
 	reg [31:0] prev_pc;
 	reg [95:0] sample;
@@ -16,7 +17,7 @@ module iivi_post_trace (
 			sample <= 0;
 		end else if (!cpu_reset && !failed) begin
 			prev_pc <= pc;
-			if (pc == 32'h40848dea) begin
+			if (pc == 32'h40848dea || pc == 32'h40802310) begin
 				sample <= {prev_pc, d7, d6};
 				failed <= 1;
 			end else if (!vs_n) begin
