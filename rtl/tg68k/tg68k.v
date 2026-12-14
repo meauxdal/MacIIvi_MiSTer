@@ -74,6 +74,9 @@ module tg68k (
 	output        dbg_make_berr,
 	output [31:0] dbg_berr_frame_pc,
 	output [31:0] dbg_exe_pc,
+`ifdef IIVI_POST_TRACE
+	output [31:0] dbg_d7, dbg_d6,
+`endif
 	output [15:0] dbg_exe_opcode,
 	output [15:0] dbg_berr_opcode,
 	output [31:0] dbg_tg68_pc,          // LOGICAL prefetch pointer (pre-MMU) -> dbg_probes
@@ -630,6 +633,10 @@ end
 		// taps are kept for the MacIIvi.sv/dbg_probes deck — frame-PC and
 		// berr-opcode tie off, exe_opcode maps to the live opcode register.
 		.debug_exe_PC        ( dbg_exe_pc         ),
+`ifdef IIVI_POST_TRACE
+		.debug_regfile_d7    ( dbg_d7             ),
+		.debug_regfile_d6    ( dbg_d6             ),
+`endif
 
 		// F-line trap capture taps (always connected; latch block below)
 		.debug_trap_1111           ( k_trap_1111     ),

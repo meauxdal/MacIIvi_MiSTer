@@ -696,13 +696,18 @@ module emu
 
 `ifdef IIVI_MT32_LCD
 	wire       mt32_lcd   = mt32_lcd_en & mt32_lcd_on;
-	assign VGA_R  = mt32_lcd ? {{2{mt32_lcd_pix}}, mdc_r[7:2]} : mdc_r;
-	assign VGA_G  = mt32_lcd ? {{2{mt32_lcd_pix}}, mdc_g[7:2]} : mdc_g;
-	assign VGA_B  = mt32_lcd ? {{2{mt32_lcd_pix}}, mdc_b[7:2]} : mdc_b;
+	wire [23:0] video_rgb = mt32_lcd ? {{2{mt32_lcd_pix}}, mdc_r[7:2],
+	                                   {2{mt32_lcd_pix}}, mdc_g[7:2],
+	                                   {2{mt32_lcd_pix}}, mdc_b[7:2]} : {mdc_r, mdc_g, mdc_b};
 `else
-	assign VGA_R  = mdc_r;
-	assign VGA_G  = mdc_g;
-	assign VGA_B  = mdc_b;
+	wire [23:0] video_rgb = {mdc_r, mdc_g, mdc_b};
+`endif
+`ifdef IIVI_POST_TRACE
+	wire post_box, post_ink, post_failed;
+	wire [23:0] post_rgb = post_ink ? 24'hffffff : post_failed ? 24'h800000 : 24'h000080;
+	assign {VGA_R, VGA_G, VGA_B} = post_box ? post_rgb : video_rgb;
+`else
+	assign {VGA_R, VGA_G, VGA_B} = video_rgb;
 `endif
 	assign VGA_DE = mdc_blank;
 	assign VGA_VS = mdc_vs;
@@ -1445,6 +1450,17 @@ module emu
 	// F-line trap capture (PFLx probes below)
 	wire [31:0] cpu_fline_first_pc, cpu_fline_first_op, cpu_fline_last_pc,
 	            cpu_fline_last_op, cpu_fline_meta;
+`ifdef IIVI_POST_TRACE
+	wire [31:0] post_d7, post_d6;
+`ifndef ONBOARD_DISPLAY
+	iivi_post_trace post_trace (
+		.clk(clk_sys), .reset(!n_reset), .cpu_reset(!_cpuReset),
+		.pc(cpu_exe_pc), .d7(post_d7), .d6(post_d6),
+		.ce(mdc_ce_pixel), .de(mdc_blank), .vs_n(mdc_vs),
+		.box(post_box), .ink(post_ink), .failed(post_failed)
+	);
+`endif
+`endif
 	tg68k tg68k (
 		.clk        ( clk_sys      ),
 		.reset      ( !_cpuReset ),
@@ -1501,6 +1517,10 @@ module emu
 				.dbg_make_berr      ( cpu_make_berr ),
 				.dbg_berr_frame_pc  ( cpu_berr_frame_pc ),
 				.dbg_exe_pc         ( cpu_exe_pc ),
+`ifdef IIVI_POST_TRACE
+				.dbg_d7             ( post_d7 ),
+				.dbg_d6             ( post_d6 ),
+`endif
 				.dbg_exe_opcode     ( cpu_exe_opcode ),
 				.dbg_berr_opcode    ( cpu_berr_opcode ),
 				.dbg_tg68_pc        ( cpu_tg68_pc ),
@@ -2848,3 +2868,7 @@ module emu
 	);
 
 endmodule
+
+`ifdef IIVI_POST_TRACE
+`include "rtl/iivi_post_trace.sv"
+`endif

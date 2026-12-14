@@ -79,6 +79,9 @@ set_global_assignment -name VERILOG_MACRO "USE_EGRET_CPU=1"
 # primary debug surface). Uncomment for targeted hardware forensics.
 # set_global_assignment -name VERILOG_MACRO "USE_DEBUG_PROBES=1"
 
+# Stock ROM POST capture on the 8*24 display.
+set_global_assignment -name VERILOG_MACRO "IIVI_POST_TRACE=1"
+
 # Display-shape fallback: built-in video as the MiSTer output
 # set_global_assignment -name VERILOG_MACRO "ONBOARD_DISPLAY=1"
 
