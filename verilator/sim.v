@@ -822,9 +822,7 @@ module emu
 	end endgenerate
 
 	// Empty-slot open bus (slots $C/$D): 32 clk with no card ack -> $FFFF+DTACK.
-	// (Was 4 clk — the card's cold-tail ext accesses ride the SDRAM cpu-slot
-	// and ack in ~10-20 clk, which the old horizon would have eaten. Real
-	// NuBus allows 25.6us; 32 clk ~= 1us keeps empty-slot probes snappy.)
+	// Slot $E always waits for the card: slow cold-tail accesses.
 	reg [5:0] nubus_timeout;
 	always @(posedge clk_sys) begin
 		if (_cpuAS) nubus_timeout <= 6'd0;
@@ -832,7 +830,7 @@ module emu
 			nubus_timeout <= nubus_timeout + 6'd1;
 	end
 	wire nubus_no_card = slot_space && nubusAck_card && nubus_timeout[5] &&
-	                     (!MDC_SDRAM || slotNum != 2'd2);
+	                     slotNum != 2'd2;
 	assign nubusDataOut = nubus_no_card ? 16'hFFFF : nubusDataOut_card;
 	assign nubusAck_n   = nubus_no_card ? 1'b0    : nubusAck_card;
 

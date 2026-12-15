@@ -1823,13 +1823,13 @@ module emu
 		assign mdc_vram_scan_data = 16'd0;
 	end endgenerate
 
-	// Empty-slot open bus: slots $C/$D (and any slot cycle the card doesn't
-	// claim) — after 32 clk_sys with no card ack, answer $FFFF with DTACK. The
-	// Slot Manager reads the $FF "format byte" as slot-empty and moves on
-	// (lbmactwo-validated; TG68 BERR frames are not handler-recoverable, so
-	// no arbiter-timeout BERR here). Was 4 clk: the card's cold-tail ext
-	// accesses ride the SDRAM cpu-slot and ack in ~10-20 clk, which the old
-	// horizon would have eaten. Real NuBus allows 25.6us; 32 clk ~= 1us.
+	// Empty-slot open bus: slots $C/$D -- after 32 clk_sys with no card ack,
+	// answer $FFFF with DTACK. The Slot Manager reads the $FF "format byte"
+	// as slot-empty and moves on (TG68 BERR frames are not handler-
+	// recoverable, so no arbiter-timeout BERR here). Slot $E is excluded: the
+	// card acks every cycle there, but a cold-tail access queued behind a
+	// posted write or byte RMW can exceed 32 clk, and a fake ack returns
+	// $FFFF and lands the card's late ack on the next cycle.
 	reg [5:0] nubus_timeout;
 	always @(posedge clk_sys) begin
 		if (_cpuAS) nubus_timeout <= 6'd0;
@@ -1837,7 +1837,7 @@ module emu
 			nubus_timeout <= nubus_timeout + 6'd1;
 	end
 	wire nubus_no_card = slot_space && nubusAck_card && nubus_timeout[5] &&
-	                     (!MDC_SDRAM || slotNum != 2'd2);
+	                     slotNum != 2'd2;
 	assign nubusDataOut = nubus_no_card ? 16'hFFFF : nubusDataOut_card;
 	assign nubusAck_n   = nubus_no_card ? 1'b0    : nubusAck_card;
 
