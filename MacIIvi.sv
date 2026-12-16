@@ -2802,10 +2802,18 @@ module emu
 	//     stretch keeps the CPU in reset until long after it completes.
 	reg  [3:0] sdram_reinit_cnt = 4'd0;
 	reg        user_reset_d = 1'b0;
+	// One re-init once all boot ROMs are in, before the CPU leaves reset:
+	// the config-time ladder alone does not reliably take after another
+	// core left the SDRAM programmed (cold boot Sad Mac / death chime).
+	reg        boot_reinit_done = 1'b0;
 	wire       user_reset_now = status[0] | buttons[1] | pram_force_reset;
 	always @(posedge clk_sys) begin
 		user_reset_d <= user_reset_now;
-		if (user_reset_now && !user_reset_d && rom_loaded && !dio_download)
+		if (roms_ready && !dio_download && !boot_reinit_done) begin
+			boot_reinit_done <= 1'b1;
+			sdram_reinit_cnt <= 4'd15;
+		end
+		else if (user_reset_now && !user_reset_d && rom_loaded && !dio_download)
 			sdram_reinit_cnt <= 4'd15;
 		else if (sdram_reinit_cnt != 0)
 			sdram_reinit_cnt <= sdram_reinit_cnt - 4'd1;
