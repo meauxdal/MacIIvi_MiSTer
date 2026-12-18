@@ -3,6 +3,8 @@ module iivi_post_trace (
 	input [31:0] pc, d7, d6,
 	input [31:0] addr,
 	input [15:0] opcode,
+	input trapmake,
+	input [7:0] trap_vector,
 	input [15:0] bus,
 	input [31:0] card, sdram, counts,
 	input ce, de, vs_n,
@@ -13,8 +15,11 @@ module iivi_post_trace (
 	//   PC      D7               D6
 	//   ADDR    {stall, bus}     {opcode, peak stall}
 	//   card    sdram            counts
+	//   EPC     {EOP, n, vector} EADDR
 	// stall: clk_sys cycles the current bus cycle (AS low) has lasted;
 	// peak: the longest since reset. Both saturate at $FFFF.
+	// Row 4 is the last fault exception (vectors 2-15 except A-line, and
+	// 56): PC, opcode and bus address when it was raised, and a count.
 	// ROM $4957EB49: POST failure ($48DEA, test in D7, detail in D6) or Sad
 	// Mac entry ($2310; from $2826 on SysError, D6 = DSErrCode).
 	// Keep the first failure across Egret retries until a system reset.
@@ -32,8 +37,40 @@ module iivi_post_trace (
 	end
 
 	reg [31:0] prev_pc;
-	reg [287:0] sample;
-	wire [191:0] live = {addr, stall, bus, opcode, peak, card, sdram, counts};
+	// trapmake is held through the trap microcode; the vector register
+	// settles while it is high, so qualify the exception at its end.
+	reg trap_d;
+	reg [31:0] trap_pc, trap_addr, exc_pc, exc_addr;
+	reg [15:0] trap_op, exc_op;
+	reg [7:0] trap_vec, exc_vec, exc_cnt;
+	wire fault = (trap_vec >= 2 && trap_vec <= 15 && trap_vec != 10) ||
+	             trap_vec == 56;
+	always @(posedge clk) begin
+		trap_d <= trapmake;
+		if (trapmake && !trap_d) begin
+			trap_pc <= pc;
+			trap_op <= opcode;
+			trap_addr <= addr;
+		end
+		if (trapmake) trap_vec <= trap_vector;
+		if (reset) begin
+			exc_pc <= 0;
+			exc_op <= 0;
+			exc_vec <= 0;
+			exc_addr <= 0;
+			exc_cnt <= 0;
+		end else if (!trapmake && trap_d && fault) begin
+			exc_pc <= trap_pc;
+			exc_op <= trap_op;
+			exc_vec <= trap_vec;
+			exc_addr <= trap_addr;
+			if (exc_cnt != 8'hff) exc_cnt <= exc_cnt + 1'd1;
+		end
+	end
+
+	reg [383:0] sample;
+	wire [287:0] live = {addr, stall, bus, opcode, peak, card, sdram, counts,
+	                     exc_pc, exc_op, exc_cnt, exc_vec, exc_addr};
 	always @(posedge clk) begin
 		if (reset) begin
 			failed <= 0;
@@ -64,12 +101,13 @@ module iivi_post_trace (
 		end
 	end
 
-	// Rows at lines 16-63, 16 lines each; groups of eight hex digits.
-	assign box = de && y[10:6] == 0 && y[5:4] != 0 && x >= 24 && x < 248;
+	// Rows at lines 16-79, 16 lines each; groups of eight hex digits.
+	assign box = de && y[10:7] == 0 && y[6:4] != 0 && y[6:4] <= 4 &&
+	             x >= 24 && x < 248;
 	wire [4:0] col = x[7:3];
 	wire [4:0] index = col < 12 ? 5'd27 - col :
 	                   col < 21 ? 5'd28 - col : 5'd29 - col;
-	wire [6:0] row_base = y[5:4] == 1 ? 7'd48 : y[5:4] == 2 ? 7'd24 : 7'd0;
+	wire [6:0] row_base = 7'd96 - {y[6:4], 4'd0} - {y[6:4], 3'd0};
 	wire [3:0] digit = sample[{row_base + {2'd0, index}, 2'b00} +: 4];
 	reg [14:0] glyph;
 	always @* begin

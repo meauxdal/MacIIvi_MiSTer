@@ -1455,7 +1455,8 @@ module emu
 	wire [31:0] cpu_fline_first_pc, cpu_fline_first_op, cpu_fline_last_pc,
 	            cpu_fline_last_op, cpu_fline_meta;
 `ifdef IIVI_POST_TRACE
-	wire [31:0] post_d7, post_d6;
+	wire [31:0] post_d7, post_d6, post_trap_vector;
+	wire        post_trapmake;
 `endif
 	tg68k tg68k (
 		.clk        ( clk_sys      ),
@@ -1516,6 +1517,8 @@ module emu
 `ifdef IIVI_POST_TRACE
 				.dbg_d7             ( post_d7 ),
 				.dbg_d6             ( post_d6 ),
+				.dbg_trapmake       ( post_trapmake ),
+				.dbg_trap_vector    ( post_trap_vector ),
 `endif
 				.dbg_exe_opcode     ( cpu_exe_opcode ),
 				.dbg_berr_opcode    ( cpu_berr_opcode ),
@@ -2878,6 +2881,7 @@ module emu
 		.clk(clk_sys), .reset(!n_reset), .cpu_reset(!_cpuReset),
 		.pc(cpu_exe_pc), .d7(post_d7), .d6(post_d6),
 		.addr(cpuAddr), .opcode(cpu_exe_opcode),
+		.trapmake(post_trapmake), .trap_vector(post_trap_vector[9:2]),
 		.bus({!_cpuAS, !_cpuUDS, !_cpuLDS, _cpuRW,
 		      !_cpuDTACK, !_cpuVPA, cpu_berr, cpuBusControl,
 		      cpuFC, cpu_walk_cycle, post_dev}),
