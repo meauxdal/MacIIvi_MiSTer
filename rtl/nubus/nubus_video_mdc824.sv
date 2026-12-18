@@ -387,7 +387,7 @@ module nubus_video_mdc824 #(
             .line_request(clk_video_en && h_cnt == 0 && next_row < v_res),
             .line_end(clk_video_en && h_cnt >= h_total - 11'd1),
             .line_visible(next_row < v_res), .line_row(next_row),
-            .line_word(row_word[17:0]), .line_words(line_words),
+            .line_word(row_word[18:0]), .line_words(line_words),
             .geometry(geometry), .monitor_512(monitor_512),
             .pixel_en(clk_video_en), .pixel_index(h_byte[9:1]),
             .pixel_word(pixel_word), .pixel_valid(scan_pixel_valid), .misses(scan_misses),
@@ -876,7 +876,7 @@ module mdc_vram_scan (
     input clk, reset, clk_mem, scan_reset,
     input line_request, line_end, line_visible,
     input [10:0] line_row,
-    input [17:0] line_word,
+    input [18:0] line_word,
     input [8:0] line_words,
     input [34:0] geometry,
     input monitor_512,
@@ -896,7 +896,7 @@ module mdc_vram_scan (
     reg request = 0, completed = 0, result_valid = 0;
     (* async_reg = "true" *) reg [2:0] request_sync = 0, complete_sync = 0;
     (* async_reg = "true" *) reg [1:0] result_sync = 0;
-    reg [17:0] job_word;
+    reg [18:0] job_word;
     reg [8:0] job_words;
     reg [10:0] job_row;
     reg [34:0] job_geometry, display_geometry;
@@ -945,7 +945,7 @@ module mdc_vram_scan (
         pixel_word <= buffer[{display_bank, pixel_index}];
 
     reg active = 0, in_flight = 0, urgent = 0;
-    reg [14:0] chunk;
+    reg [15:0] chunk;
     reg [5:0] chunks;
     reg [2:0] beat, offset;
     reg [8:0] cursor, words;
@@ -954,7 +954,7 @@ module mdc_vram_scan (
     wire [11:0] need = {1'b0, chunks, 5'b00000} + 12'd224;
     assign scan_valid = active && !in_flight;
     assign scan_urgent = urgent || (active && clocks_left <= need);
-    assign scan_addr = 26'h0100000 + {8'd0, chunk, 3'b000};
+    assign scan_addr = 26'h0100000 + {7'd0, chunk, 3'b000};
 
     always @(posedge clk_mem) begin
         request_sync <= {request_sync[1:0], request};
@@ -967,7 +967,7 @@ module mdc_vram_scan (
         end else if (!active && completed != request_sync[2]) begin
             active <= 1;
             urgent <= 0;
-            chunk <= job_word[17:3];
+            chunk <= job_word[18:3];
             chunks <= (10'd7 + {7'd0, job_word[2:0]} + {1'b0, job_words}) >> 3;
             beat <= 0;
             offset <= job_word[2:0];
@@ -987,7 +987,7 @@ module mdc_vram_scan (
             if (scan_done) begin
                 in_flight <= 0;
                 offset <= 0;
-                chunk <= chunk + 15'd1;
+                chunk <= chunk + 16'd1;
                 chunks <= chunks - 6'd1;
                 if (chunks == 1) begin
                     active <= 0;

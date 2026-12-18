@@ -35,7 +35,7 @@ module tb_mdc_sdram #(parameter CACHE = 0);
     wire [23:0] rgb, ref_rgb;
     wire hs, vs, de, irq, ref_hs, ref_vs, ref_de, ref_irq;
 
-    nubus_video_mdc824 #(.TOTAL_WORDS(262144), .SDRAM_VRAM(1)) card (
+    nubus_video_mdc824 #(.TOTAL_WORDS(524288), .SDRAM_VRAM(1)) card (
         .clk(clk), .reset(reset), .addr(bus_addr), .data_in(bus_data), .data_out(cpu_data),
         .uds_lds(lanes), .cpu_longword(1'b0), .rw_n(rw), .cpu_as_n(as_n),
         .select(!as_n && !reference_only),
@@ -118,7 +118,7 @@ module tb_mdc_sdram #(parameter CACHE = 0);
         if (scan_valid && scan_ready) begin
             scan_bursts = scan_bursts + 1;
             if (slot_disk || next_disk) $fatal(1, "Scan took a reserved disk slot");
-            if (scan_addr < 26'h0100000 || scan_addr > 26'h013fff8 || scan_addr[2:0] != 0)
+            if (scan_addr < 26'h0100000 || scan_addr > 26'h017fff8 || scan_addr[2:0] != 0)
                 $fatal(1, "Scan outside card reservation: %h", scan_addr);
         end
     end
@@ -336,7 +336,7 @@ module tb_mdc_sdram #(parameter CACHE = 0);
         rd(32'hfeff_fffe, {8'hff, rom[16383][7:0]});
         initial_writes = card_writes;
         wr(32'hfe0f4b00, 16'haaaa, 3);
-        rd(32'hfe0f4b00, 16'hffff);
+        rd(32'hfe0f4b00, 16'haaaa);
         wr(32'hfe074b00, 16'haaaa, 3);
         wr(32'hfe074b02, 16'h5555, 3);
         rd(32'hfe074b00, 16'haaaa);
@@ -344,12 +344,12 @@ module tb_mdc_sdram #(parameter CACHE = 0);
         wr(32'hee074b00, 16'hcc00, 2);
         wr(32'hfe074b01, 16'h00cc, 1);
         rd(32'hfe074b00, 16'hcccc);
-        wr(32'hfe07fffe, 16'h69a5, 3);
-        wr(32'hfe080000, 16'h0000, 3);
-        rd(32'hfe080000, 16'hffff);
-        rd(32'hfe07fffe, 16'h69a5);
-        if (card_writes - initial_writes != 5) $fatal(1, "Lost or repeated card write");
-        $display("PASS: declaration ROM, 512 KiB probe, posted and masked writes");
+        wr(32'hfe0ffffe, 16'h69a5, 3);
+        wr(32'hfe100000, 16'h0000, 3);
+        rd(32'hfe100000, 16'hffff);
+        rd(32'hfe0ffffe, 16'h69a5);
+        if (card_writes - initial_writes != 6) $fatal(1, "Lost or repeated card write");
+        $display("PASS: declaration ROM, 1 MiB probe, posted and masked writes");
 
         for (mon = 0; mon < 2; mon = mon + 1)
             for (fmt = 0; fmt < 4; fmt = fmt + 1) begin
@@ -395,10 +395,10 @@ module tb_mdc_sdram #(parameter CACHE = 0);
             end
 
         // Change geometry with an accepted burst, then fetch a line whose
-        // first 32 bytes are present and whose suffix exceeds 512 KiB.
+        // first 32 bytes are present and whose suffix exceeds 1 MiB.
         wait (controller.scan_busy);
         both_cards = 1;
-        wr(REGS + 10, 16'h3fff, 3);
+        wr(REGS + 10, 16'h7fff, 3);
         frame_start();
         clipping = 1;
         checking = 1;

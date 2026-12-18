@@ -758,7 +758,7 @@ module emu
 	// answers the probe; nothing is ever scanned out from it (8bpp @
 	// 640x480 = 300KB fits BRAM). Matches MacIIvi.sv (keep in sync).
 	nubus_video_mdc824 #(.SLOT_ID(4'hE), .VRAM_WORDS(157696),   // 308KB — keep in sync with MacIIvi.sv
-	                     .TOTAL_WORDS(262144), .SDRAM_VRAM(MDC_SDRAM)) nubus_card (
+	                     .TOTAL_WORDS(524288), .SDRAM_VRAM(MDC_SDRAM)) nubus_card (
 		.clk(clk_sys),
 		.reset(!_cpuReset),
 		// Real A0 required (decl ROM = byte lane 3); see MacIIvi.sv note.

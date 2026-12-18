@@ -144,10 +144,12 @@ module emu
 	////////////////////   CLOCKS   ///////////////////
 
 	wire clk_sys, clk_mem;
-`ifdef IIVI_SDRAM_VRAM
-	localparam MDC_SDRAM = 1;
-`else
+	// mdc824 VRAM backend: SDRAM (default, full 1MB) or the older BRAM
+	// framebuffer with an SDRAM cold tail (IIVI_BRAM_VRAM).
+`ifdef IIVI_BRAM_VRAM
 	localparam MDC_SDRAM = 0;
+`else
+	localparam MDC_SDRAM = 1;
 `endif
 `ifdef IIVI_NO_VRAM_CACHE
 	localparam MDC_VRAM_CACHE = 0;
@@ -1715,23 +1717,17 @@ module emu
 	wire [15:0] scan_data, scan_misses;
 	wire        sdram_reinit;
 
-	// FPGA BRAM budget: the onboard framebuffer (384KB vram_bram) and a 384KB
-	// card VRAM cannot coexist (~614 M10K of the Cyclone V's 553). In the
-	// default mdc824-only shape the onboard BRAM is gone, so the card gets
-	// the full 384KB (8bpp @ 640x480). Under ONBOARD_DISPLAY the card drops
-	// to its 128KB boot configuration (1/2bpp) instead.
+	// Card VRAM is 1MB like the real 8*24 (8 x 128Kx8 VRAMs), in the SDRAM
+	// window at word $100000 (up to the floppy area at $180000). The IIvi
+	// Slot Manager hard-fails the card if PrimaryInit's sizing probe (write
+	// $AAAAAAAA @ byte $F4B00, read back) misses: sad Mac $0F/$33.
+	// TODO: 24bpp (RAMDAC mode $D) scanout is not implemented; a 1MB card
+	// offers Millions in Monitors and that mode displays garbage.
 	//
-	// Hybrid card VRAM (task #9, 2026-07-11): the BRAM above is only the HOT
-	// (scanned-out) portion; the card PRESENTS TOTAL_WORDS = 1MB, with the
-	// cold tail [MDC_VRAM_WORDS, 1MB) living in the SDRAM window at word
-	// $100000 via the ext_* port below. The IIvi ROM requires this: its Slot
-	// Manager (unlike the Mac II's, which boots this card at plain 384KB —
-	// lbmactwo) hard-fails the card when PrimaryInit's VRAM sizing probe
-	// (write $AAAAAAAA @ byte $F4B00 ~979KB, read back) misses: sResources
-	// dropped -> boot-display hunt dies smRecNotFnd -> sad Mac $0F/$33.
-	// Nothing is ever scanned out from the tail (8bpp @ 640x480 = 300KB fits
-	// the BRAM). Caveat: a 1MB-sized card offers 24bpp in Monitors; selecting
-	// it would display garbage — documented bring-up limitation.
+	// IIVI_BRAM_VRAM only: MDC_VRAM_WORDS is the scanned-out BRAM portion;
+	// words above it are a CPU-only cold tail in the same SDRAM window. The
+	// onboard framebuffer and this BRAM cannot coexist, so ONBOARD_DISPLAY
+	// drops the card to its 128KB boot configuration (1/2bpp).
 	// Keep in sync with verilator/sim.v.
 `ifdef ONBOARD_DISPLAY
 	localparam MDC_VRAM_WORDS = 65536;    // 128KB boot config
@@ -1746,16 +1742,12 @@ module emu
 	// scaler domain across five seeds (2/5/4/3/6: -0.143/-0.142/-0.302/
 	// -0.039/-0.162 padded) where 300KB closed first roll at +0.078 — the
 	// extra 16 M10K cost ~0.2ns there. Scanout can only reach THIS array —
-	// the cold tail up to the presented 512KB is CPU-visible but not
+	// the cold tail up to the presented 1MB is CPU-visible but not
 	// scannable, so headroom here is what absorbs the driver's base.
 	localparam MDC_VRAM_WORDS = 157696;   // 308KB hot BRAM (308 M10K)
 `endif
-	// TOTAL_WORDS 262144 = present 512KB to the OS (owner call 2026-08-09):
-	// the MDC ROM sizes VRAM by probing, and at 512KB it offers up to 256
-	// colours at both resolutions (the 4•8-class config — MAME's 8•24
-	// device carries "512 kB (4•8)" as a legitimate option of this ROM).
 	nubus_video_mdc824 #(.SLOT_ID(4'hE), .VRAM_WORDS(MDC_VRAM_WORDS),
-	                     .TOTAL_WORDS(262144), .SDRAM_VRAM(MDC_SDRAM)) nubus_card (
+	                     .TOTAL_WORDS(524288), .SDRAM_VRAM(MDC_SDRAM)) nubus_card (
 		.clk(clk_sys),
 		.reset(!_cpuReset),
 		// Real A0 required: the declaration ROM lives on byte lane 3
