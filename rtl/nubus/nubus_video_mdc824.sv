@@ -115,7 +115,8 @@ module nubus_video_mdc824 #(
     output [15:0] dbg_vram_fetch_cnt,
     output [15:0] dbg_irq_cnt,        // # of VBL IRQ assertions (nmrq_n falling)
     output [15:0] dbg_ack_cnt,        // # of bus cycles this card ACKed
-    output        dbg_vblank_enable   // is the card's VBL IRQ currently enabled?
+    output        dbg_vblank_enable,  // is the card's VBL IRQ currently enabled?
+    output [3:0]  dbg_state           // bus FSM state
 );
 
     // ========================================================================
@@ -854,6 +855,7 @@ module nubus_video_mdc824 #(
     assign dbg_irq_cnt = irq_cnt_r;
     assign dbg_ack_cnt = ack_cnt_r;
     assign dbg_vblank_enable = vblank_enable;
+    assign dbg_state = state;
     always @(posedge clk) begin
         if (reset) begin
             irq_cnt_r <= 16'd0;

@@ -1454,14 +1454,6 @@ module emu
 	            cpu_fline_last_op, cpu_fline_meta;
 `ifdef IIVI_POST_TRACE
 	wire [31:0] post_d7, post_d6;
-`ifndef ONBOARD_DISPLAY
-	iivi_post_trace post_trace (
-		.clk(clk_sys), .reset(!n_reset), .cpu_reset(!_cpuReset),
-		.pc(cpu_exe_pc), .d7(post_d7), .d6(post_d6),
-		.ce(mdc_ce_pixel), .de(mdc_blank), .vs_n(mdc_vs),
-		.box(post_box), .ink(post_ink), .failed(post_failed)
-	);
-`endif
 `endif
 	tg68k tg68k (
 		.clk        ( clk_sys      ),
@@ -1716,6 +1708,8 @@ module emu
 	wire [25:0] scan_addr;
 	wire [15:0] scan_data, scan_misses;
 	wire        sdram_reinit;
+	wire [15:0] card_ack_cnt;
+	wire  [3:0] card_state;
 
 	// Card VRAM is 1MB like the real 8*24 (8 x 128Kx8 VRAMs), in the SDRAM
 	// window at word $100000 (up to the floppy area at $180000). The IIvi
@@ -1793,7 +1787,8 @@ module emu
 		.monitor_512(cfg[10]),      // shares the OSD Monitor option
 		.ce_pixel(mdc_ce_pixel),
 		.dbg_video_en(), .dbg_vram_wr_cnt(), .dbg_vram_fetch_cnt(),
-		.dbg_irq_cnt(), .dbg_ack_cnt(), .dbg_vblank_enable()
+		.dbg_irq_cnt(), .dbg_ack_cnt(card_ack_cnt), .dbg_vblank_enable(),
+		.dbg_state(card_state)
 	);
 
 	generate if (!MDC_SDRAM) begin : bram_vram
@@ -2812,6 +2807,7 @@ module emu
 	end
 	assign sdram_reinit = (sdram_reinit_cnt != 0);
 
+	wire [31:0] sdram_dbg;
 	sdram #(.ENABLE_SCAN(MDC_SDRAM), .ENABLE_CARD_CACHE(MDC_VRAM_CACHE)) sdram
 	(
 		// system interface
@@ -2860,12 +2856,39 @@ module emu
 		.scan_ready     ( scan_ready ),
 		.scan_beat_valid ( scan_beat_valid ),
 		.scan_data      ( scan_data ),
-		.scan_done      ( scan_done )
+		.scan_done      ( scan_done ),
+		.dbg            ( sdram_dbg )
 `ifdef IIVI_WRITABLE_FLOPPY
 		,.dout_addr     ( sdram_read_addr          )
 		,.dout_valid    ( sdram_read_valid         )
 `endif
 	);
+
+`ifdef IIVI_POST_TRACE
+`ifndef ONBOARD_DISPLAY
+	wire [3:0] post_dev = selectRAM       ? 4'h1 : selectROM     ? 4'h2 :
+	                      selectVRAM      ? 4'h3 : selectSCSIDMA ? 4'h4 :
+	                      selectSCSI      ? 4'h5 : selectSCC     ? 4'h6 :
+	                      selectIWM       ? 4'h7 : selectVIA     ? 4'h8 :
+	                      selectASC       ? 4'h9 : selectSlot    ? 4'ha :
+	                      selectSuperSlot ? 4'hb : selectUnmapped ? 4'hc : 4'h0;
+	iivi_post_trace post_trace (
+		.clk(clk_sys), .reset(!n_reset), .cpu_reset(!_cpuReset),
+		.pc(cpu_exe_pc), .d7(post_d7), .d6(post_d6),
+		.addr(cpuAddr), .opcode(cpu_exe_opcode),
+		.bus({!_cpuAS, !_cpuUDS, !_cpuLDS, _cpuRW,
+		      !_cpuDTACK, !_cpuVPA, cpu_berr, cpuBusControl,
+		      cpuFC, cpu_walk_cycle, post_dev}),
+		.card({card_state,
+		       card_ext_rd, card_ext_wr, card_ext_ready, !nubusAck_card,
+		       nubus_no_card, !nubus_nmrq_n, card_ext_ds,
+		       mdc_vram_addr[19:0]}),
+		.sdram(sdram_dbg), .counts({scan_misses, card_ack_cnt}),
+		.ce(mdc_ce_pixel), .de(mdc_blank), .vs_n(mdc_vs),
+		.box(post_box), .ink(post_ink), .failed(post_failed)
+	);
+`endif
+`endif
 
 endmodule
 

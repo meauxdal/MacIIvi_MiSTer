@@ -71,7 +71,10 @@ module sdram #(
 	output              scan_ready,
 	output reg [15:0]   scan_data,
 	output reg          scan_beat_valid,
-	output reg          scan_done    // asserted with the eighth valid beat
+	output reg          scan_done,   // asserted with the eighth valid beat
+
+	// Diagnostics: {slots the oe/we request has waited, arbiter flags}
+	output reg [31:0]   dbg
 );
 
 localparam RASCAS_DELAY   = 3'd2;
@@ -245,6 +248,21 @@ assign scan_ready = slot_start && !refresh_due && choose_scan && !scan_split;
 wire choose_legacy = slot_start && !refresh_due && !choose_scan && !choose_card_burst && legacy_req;
 assign legacy_ready = slot_start && !refresh_due && !choose_scan && !choose_card_burst && !card_req;
 wire [25:0] legacy_addr = card_req ? card_addr : addr;
+
+// Wait count: 8 MHz slot boundaries the oe/we request has sat unserved,
+// saturating. Climbs without bound only when the request is starved.
+reg [15:0] legacy_wait;
+always @(posedge clk_64) begin
+	if (!(oe || we) || legacy_ready)
+		legacy_wait <= 16'd0;
+	else if (t == STATE_CMD_START && clk_8 && legacy_wait != 16'hffff)
+		legacy_wait <= legacy_wait + 16'd1;
+	dbg <= {legacy_wait,
+	        init, reset != 0, reserve_slot, reserve_next,
+	        refresh_due, scan_busy, scan_valid, scan_urgent,
+	        oe, we, card_rd, card_wr,
+	        card_cached, card_ready, card_slot, legacy_slot};
+end
 
 wire [25:0] next_block = choose_demand ? {card_addr[25:3], 3'b000} :
                          choose_prefetch ? prefetch_block :
