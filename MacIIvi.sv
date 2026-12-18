@@ -1082,7 +1082,9 @@ module emu
 	wire sdram_ram_ready;       // SDRAM read-data-valid (from sdram.v)
 	wire sdram_write_ready;
 	wire sdram_slot_served;
-	wire cpu_mem_slot = !MDC_SDRAM || sdram_slot_served;
+	// A ROM write raises no SDRAM request, so it never gets a served slot;
+	// ack it at slot start and drop it (HSetState on a ROM resource does it).
+	wire cpu_mem_slot = !MDC_SDRAM || sdram_slot_served || (selectROM && !_cpuRW);
 	wire cpu_walk_cycle;        // PMMU walker borrowing the bus (from tg68k dbg_walk_cycle_o)
 	wire cpu_fill_cycle;        // cache line-fill borrowing the bus (tg68k dbg_fill_cycle_o)
 	// SURGICAL gate: ONLY the borrowed PMMU-walk descriptor read waits for real
