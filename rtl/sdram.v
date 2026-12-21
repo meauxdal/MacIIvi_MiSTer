@@ -223,14 +223,14 @@ localparam CARD_CACHE = ENABLE_SCAN && ENABLE_CARD_CACHE;
 wire [15:0] cached_data;
 wire prefetch_valid;
 wire [25:0] prefetch_block;
-wire card_miss = CARD_CACHE && card_rd && !card_cached;
+wire card_miss = CARD_CACHE && card_rd && !card_cached && !card_ready;
 assign card_dout = card_cached ? cached_data : card_read_data;
 
 wire slot_start = !init && (reset == 0) && (t == STATE_CMD_START) && clk_8 && !scan_busy;
 // The slot before disk service cannot fit BL8. A single-word read can
 // complete there even when scanout needs all available two-slot bursts.
 wire card_single_read = card_rd && (!CARD_CACHE || (reserve_next && card_miss));
-wire card_req = ENABLE_SCAN && !reserve_slot && (card_single_read || card_wr);
+wire card_req = ENABLE_SCAN && !reserve_slot && !card_ready && (card_single_read || card_wr);
 wire legacy_req = oe || we || card_req;
 // Leave room for a reserved slot or an in-flight burst before refresh.
 wire refresh_due = ENABLE_SCAN && (refresh_age >= 8'd215) &&
@@ -410,11 +410,14 @@ always @(posedge clk_64) begin
 
 		// normal operation
 
+		// card_ready holds until the card drops its request: each request is
+		// served once, and a ready can never belong to the previous one.
+		if (!card_rd && !card_wr) card_ready <= 1'b0;
+
 		// RAS phase
 		// -------------------  cpu/chipset read/write ----------------------
 		if(slot_start) begin
 			write_valid <= 1'b0;
-			card_ready <= 1'b0;
 			card_slot <= choose_legacy && card_req;
 			legacy_slot <= choose_legacy && !card_req;
 			{oe_latch, we_latch} <= 2'b00;

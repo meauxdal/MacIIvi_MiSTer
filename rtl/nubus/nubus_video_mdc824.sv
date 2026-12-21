@@ -20,9 +20,9 @@
 // nubus_video_highres.sv.
 //
 // 1/2/4/8 bpp are supported (VRAM_WORDS BRAM words; 8 bpp @ 640x480 needs
-// 300 KB).  24 bpp (RAMDAC mode 0xD) stays deferred: 640x480 direct colour
-// is a 1.2 MB framebuffer, beyond on-chip BRAM — it would need the SDRAM
-// path back.
+// 300 KB).  24 bpp (RAMDAC mode 0xD) is stored packed, 3 bytes per pixel
+// (640x480 = 900 KB of the 1 MB card): the CPU-side packed aperture is
+// implemented (SDRAM backend), its scanout is not.
 
 module nubus_video_mdc824 #(
     parameter SLOT_ID = 4'hE,
@@ -413,6 +413,8 @@ module nubus_video_mdc824 #(
     localparam S_CPU_RMW_READ      = 4'd7;
     localparam S_CPU_RMW_READ_WAIT = 4'd8;
     localparam S_CPU_RMW_WRITE     = 4'd9;
+    localparam S_PK_ISSUE          = 4'd10;  // packed aperture: raise strobe
+    localparam S_PK_WAIT           = 4'd11;  // packed aperture: wait ready
 
     reg [3:0] state;
     reg [15:0] cpu_write_data;
@@ -434,6 +436,29 @@ module nubus_video_mdc824 #(
     assign ext_ds  = SDRAM_VRAM ? cpu_write_strobes : 2'b11;
     wire        port_ready = ext_sel_r ? ext_ready : vram_ready;
     wire [15:0] port_din   = ext_sel_r ? ext_din   : vram_din;
+
+    // Packed-RGB aperture (ctrl bit 2, MAME nubus_48gc.cpp rgb_pack/unpack):
+    // aperture longword p is one pixel stored as bytes 3p+0/1/2 = R/G/B, so
+    // the CPU view spans ~$155555 of the 1MB card. On the 16-bit bus, half 0
+    // = {X,R} (X dropped on write, reads $00) and half 1 = {G,B}; each half
+    // is 0-2 byte-strobed ops, a same-word G/B pair one full-word op. Bytes
+    // past 1MB drop on write and read $FF. SDRAM backend only: it takes the
+    // byte strobes natively.
+    // TODO: mode $D scanout (3 bytes/pixel) is not implemented.
+    wire pack_mode = SDRAM_VRAM && ctrl[2];
+    wire [18:0] pk_pixel = local_addr[20:2];
+    wire [20:0] pk_b0 = {2'd0, pk_pixel} + {1'd0, pk_pixel, 1'b0};  // R = 3p
+    wire [20:0] pk_b1 = pk_b0 + 21'd1;                                // G
+    wire [20:0] pk_b2 = pk_b0 + 21'd2;                                // B
+    reg        pk_we;        // current op is a write
+    reg        pk_second;    // a second op is queued
+    reg        pk_full;      // read: take the whole word (same-word G,B)
+    reg        pk_take_hi;   // read: byte is port_din's high lane
+    reg        pk_put_hi;    // read: byte goes to data_out[15:8]
+    reg [19:0] pk_word2;     // second op: storage word, strobes, data
+    reg [1:0]  pk_ds2;
+    reg [15:0] pk_data2;
+    reg        pk_take_hi2, pk_put_hi2;
 
     // NuBus ack timing
     reg [2:0] ack_delay;
@@ -539,6 +564,10 @@ module nubus_video_mdc824 #(
             cpu_write_data <= 16'd0;
             cpu_write_merged <= 16'd0;
             cpu_write_strobes <= 2'b00;
+            pk_we <= 1'b0; pk_second <= 1'b0; pk_full <= 1'b0;
+            pk_take_hi <= 1'b0; pk_put_hi <= 1'b0;
+            pk_word2 <= 20'd0; pk_ds2 <= 2'b00; pk_data2 <= 16'd0;
+            pk_take_hi2 <= 1'b0; pk_put_hi2 <= 1'b0;
             ack_n <= 1'b1;
             ack_delay <= 3'd0;
             rom_read_pending <= 1'b0;
@@ -600,10 +629,88 @@ module nubus_video_mdc824 #(
                         ack_uds_lds <= uds_lds;
                         ack_rw_n <= rw_n;
 
+                        // ---- packed-RGB VRAM write ----
+                        if (!rw_n && addr_is_vram && pack_mode) begin
+                            pk_we <= 1'b1;
+                            pk_full <= 1'b0;
+                            pk_second <= 1'b0;
+                            ext_sel_r <= 1'b1;
+                            if (!local_addr[1]) begin
+                                // {X,R}: X dropped, R -> byte 3p
+                                if (uds_lds[0] && !pk_b0[20]) begin
+                                    vram_addr <= VRAM_BASE + {5'd0, pk_b0[20:1]};
+                                    vram_dout <= {data_in[7:0], data_in[7:0]};
+                                    cpu_write_strobes <= pk_b0[0] ? 2'b01 : 2'b10;
+                                    state <= S_PK_ISSUE;
+                                end else
+                                    ack_delay <= 3'd2;
+                            end else if (uds_lds == 2'b11 && !pk_b1[0] && !pk_b1[20]) begin
+                                // G even: G and B share one word
+                                vram_addr <= VRAM_BASE + {5'd0, pk_b1[20:1]};
+                                vram_dout <= data_in;
+                                cpu_write_strobes <= 2'b11;
+                                state <= S_PK_ISSUE;
+                            end else if (uds_lds[1] && !pk_b1[20]) begin
+                                // G now, B (if strobed and in range) next
+                                vram_addr <= VRAM_BASE + {5'd0, pk_b1[20:1]};
+                                vram_dout <= {data_in[15:8], data_in[15:8]};
+                                cpu_write_strobes <= pk_b1[0] ? 2'b01 : 2'b10;
+                                pk_second <= uds_lds[0] && !pk_b2[20];
+                                pk_word2 <= pk_b2[20:1];
+                                pk_ds2 <= pk_b2[0] ? 2'b01 : 2'b10;
+                                pk_data2 <= {data_in[7:0], data_in[7:0]};
+                                state <= S_PK_ISSUE;
+                            end else if (uds_lds[0] && !pk_b2[20]) begin
+                                // B only
+                                vram_addr <= VRAM_BASE + {5'd0, pk_b2[20:1]};
+                                vram_dout <= {data_in[7:0], data_in[7:0]};
+                                cpu_write_strobes <= pk_b2[0] ? 2'b01 : 2'b10;
+                                state <= S_PK_ISSUE;
+                            end else
+                                ack_delay <= 3'd2;
+                        end
+                        // ---- packed-RGB VRAM read ----
+                        else if (rw_n && addr_is_vram && pack_mode) begin
+                            pk_we <= 1'b0;
+                            pk_full <= 1'b0;
+                            pk_second <= 1'b0;
+                            ext_sel_r <= 1'b1;
+                            if (!local_addr[1]) begin
+                                // {X,R}: X reads $00, R from byte 3p
+                                data_out <= 16'h00FF;
+                                if (!pk_b0[20]) begin
+                                    vram_addr <= VRAM_BASE + {5'd0, pk_b0[20:1]};
+                                    pk_take_hi <= !pk_b0[0];
+                                    pk_put_hi <= 1'b0;
+                                    state <= S_PK_ISSUE;
+                                end else
+                                    ack_delay <= 3'd2;
+                            end else begin
+                                data_out <= 16'hFFFF;
+                                if (!pk_b1[0] && !pk_b1[20]) begin
+                                    // same word: {G,B} verbatim
+                                    vram_addr <= VRAM_BASE + {5'd0, pk_b1[20:1]};
+                                    pk_full <= 1'b1;
+                                    state <= S_PK_ISSUE;
+                                end else if (!pk_b1[20]) begin
+                                    // G = low lane of its word, B = high
+                                    // lane of the next
+                                    vram_addr <= VRAM_BASE + {5'd0, pk_b1[20:1]};
+                                    pk_take_hi <= 1'b0;
+                                    pk_put_hi <= 1'b1;
+                                    pk_second <= !pk_b2[20];
+                                    pk_word2 <= pk_b2[20:1];
+                                    pk_take_hi2 <= 1'b1;
+                                    pk_put_hi2 <= 1'b0;
+                                    state <= S_PK_ISSUE;
+                                end else
+                                    ack_delay <= 3'd2;
+                            end
+                        end
                         // ---- VRAM write (raw, no inversion) ----
                         // word < VRAM_WORDS -> BRAM; < TOTAL_WORDS -> cold
                         // tail (ext port); beyond -> ack-and-drop as before.
-                        if (!rw_n && addr_is_vram) begin
+                        else if (!rw_n && addr_is_vram) begin
                             if (cpu_vram_word < TOTAL_WORDS) begin
                                 ext_sel_r <= SDRAM_VRAM || (cpu_vram_word >= VRAM_WORDS);
                                 vram_addr <= VRAM_BASE + {5'd0, cpu_vram_word};
@@ -731,6 +838,41 @@ module nubus_video_mdc824 #(
                     vram_dout <= cpu_write_merged;
                     port_wr_r <= 1'b1;
                     state <= S_CPU_WRITE_WAIT;
+                end
+
+                S_PK_ISSUE: begin
+                    if (pk_we) port_wr_r <= 1'b1;
+                    else       port_rd_r <= 1'b1;
+                    state <= S_PK_WAIT;
+                end
+
+                S_PK_WAIT: begin
+                    if (port_ready) begin
+                        port_wr_r <= 1'b0;
+                        port_rd_r <= 1'b0;
+                        if (!pk_we) begin
+                            if (pk_full)
+                                data_out <= port_din;
+                            else if (pk_put_hi)
+                                data_out[15:8] <= pk_take_hi ? port_din[15:8] : port_din[7:0];
+                            else
+                                data_out[7:0] <= pk_take_hi ? port_din[15:8] : port_din[7:0];
+                        end
+                        if (pk_second) begin
+                            // One idle cycle between ops lets the ready of
+                            // the first drop before the second is raised.
+                            pk_second <= 1'b0;
+                            vram_addr <= VRAM_BASE + {5'd0, pk_word2};
+                            vram_dout <= pk_data2;
+                            cpu_write_strobes <= pk_ds2;
+                            pk_take_hi <= pk_take_hi2;
+                            pk_put_hi <= pk_put_hi2;
+                            state <= S_PK_ISSUE;
+                        end else begin
+                            ack_delay <= 3'd2;
+                            state <= S_IDLE;
+                        end
+                    end
                 end
 
                 default: state <= S_IDLE;

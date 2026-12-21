@@ -86,7 +86,7 @@ module tb_mdc_sdram #(parameter CACHE = 0);
         .legacy_served(legacy_served), .addr(legacy_addr), .din(16'hd15c), .ds(2'b11),
         .oe(traffic && !disk_write && (!disk_only || slot_disk)), .we(traffic && disk_write),
         .dout(legacy_data), .ram_ready(ram_ready), .write_ready(write_ready),
-        .card_rd(card_rd), .card_wr(card_wr), .card_addr(26'h0100000 + card_word[17:0]),
+        .card_rd(card_rd), .card_wr(card_wr), .card_addr(26'h0100000 + card_word[19:0]),
         .card_din(card_din), .card_ds(card_ds), .card_dout(card_dout), .card_ready(card_complete),
         .card_cached(card_cached),
         .scan_valid(scan_valid), .scan_urgent(scan_urgent), .scan_addr(scan_addr),
@@ -109,7 +109,7 @@ module tb_mdc_sdram #(parameter CACHE = 0);
         cycles = cycles + 1;
         if (controller.slot_start && !controller.refresh_due && controller.choose_card_burst) begin
             if (slot_disk || next_disk) $fatal(1, "Cache took a reserved disk slot");
-            if (controller.next_block < 26'h0100000 || controller.next_block > 26'h013fff8)
+            if (controller.next_block < 26'h0100000 || controller.next_block > 26'h017fff8)
                 $fatal(1, "Cache fill outside card reservation: %h", controller.next_block);
             if (controller.choose_prefetch) prefetches = prefetches + 1;
         end
@@ -350,6 +350,47 @@ module tb_mdc_sdram #(parameter CACHE = 0);
         rd(32'hfe0ffffe, 16'h69a5);
         if (card_writes - initial_writes != 6) $fatal(1, "Lost or repeated card write");
         $display("PASS: declaration ROM, 1 MiB probe, posted and masked writes");
+
+        // Packed-RGB aperture (ctrl bit 2): pixel p <-> bytes 3p..3p+2.
+        for (i = 0; i < 6; i = i + 1) wr(32'hfe000000 + 2 * i, 16'h0000, 3);
+        wr(32'hfe0c0000, 16'h0000, 3);
+        wr(32'hfe0c0002, 16'h0000, 3);
+        wr(REGS + 2, 16'h0006, 3);
+        wr(32'hfe000000, 16'h11aa, 3);    // p0: R in a high lane
+        wr(32'hfe000002, 16'hbbcc, 3);    //     G,B straddle words
+        wr(32'hfe000004, 16'h22dd, 3);    // p1: R in a low lane
+        wr(32'hfe000006, 16'heeff, 3);    //     G,B share a word
+        wr(32'hfe000008, 16'h3312, 3);    // p2
+        wr(32'hfe00000a, 16'h3456, 3);
+        wr(32'hfe000002, 16'h5500, 2);    // G alone
+        wr(32'hfe100000, 16'h0077, 3);    // aperture past 1MB -> bytes $C0000
+        wr(32'hfe100002, 16'h8899, 3);
+        wr(32'hfe155554, 16'h0042, 3);    // last pixel: only R is on the card
+        wr(32'hfe155556, 16'h1234, 3);
+        rd(32'hfe000000, 16'h00aa);
+        rd(32'hfe000002, 16'h55cc);
+        rd(32'hfe000004, 16'h00dd);
+        rd(32'hfe000006, 16'heeff);
+        rd(32'hfe000008, 16'h0012);
+        rd(32'hfe00000a, 16'h3456);
+        rd(32'hfe100000, 16'h0077);
+        rd(32'hfe100002, 16'h8899);
+        rd(32'hfe155554, 16'h0042);
+        rd(32'hfe155556, 16'hffff);
+        wr(REGS + 2, 16'h0002, 3);
+        rd(32'hfe000000, 16'haa55);
+        rd(32'hfe000002, 16'hccdd);
+        rd(32'hfe000004, 16'heeff);
+        rd(32'hfe000006, 16'h1234);
+        rd(32'hfe000008, 16'h5600);
+        rd(32'hfe0c0000, 16'h7788);
+        rd(32'hfe0c0002, 16'h9900);
+        rd(32'hfe0ffffe, 16'h6942);
+        // The reference card has no packed mode: make both cards agree again.
+        for (i = 0; i < 6; i = i + 1) wr(32'hfe000000 + 2 * i, 16'h0000, 3);
+        wr(32'hfe0c0000, 16'h0000, 3);
+        wr(32'hfe0c0002, 16'h0000, 3);
+        $display("PASS: packed-RGB aperture");
 
         for (mon = 0; mon < 2; mon = mon + 1)
             for (fmt = 0; fmt < 4; fmt = fmt + 1) begin
