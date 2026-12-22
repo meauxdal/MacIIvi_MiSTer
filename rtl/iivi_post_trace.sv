@@ -19,8 +19,9 @@ module iivi_post_trace (
 	//   FROM    TO               {FOP, irqs, vector}
 	// stall: clk_sys cycles the current bus cycle (AS low) has lasted;
 	// peak: the longest since reset. Both saturate at $FFFF.
-	// Row 4 is the last fault exception (vectors 2-15 except A-line, and
-	// 56): PC, opcode and bus address when it was raised, and a count.
+	// Row 4 is the last exception (vectors 2-63) other than A-line and the
+	// autovectors: PC, opcode and bus address when raised, and a count.
+	// The ROM reports vectors 12-24 and 32-63 as system error 11.
 	// Row 5 is the last step from ROM to RAM: the PCs either side, the ROM
 	// opcode, and the count and vector of interrupts taken in RAM since.
 	// Zeroed RAM runs as ORI.B #0,D0, so a wild jump slides far from its
@@ -48,8 +49,8 @@ module iivi_post_trace (
 	reg [31:0] trap_pc, trap_addr, exc_pc, exc_addr;
 	reg [15:0] trap_op, exc_op;
 	reg [7:0] trap_vec, exc_vec, exc_cnt;
-	wire fault = (trap_vec >= 2 && trap_vec <= 15 && trap_vec != 10) ||
-	             trap_vec == 56;
+	wire fault = trap_vec >= 2 && trap_vec <= 63 && trap_vec != 10 &&
+	             !(trap_vec >= 25 && trap_vec <= 31);
 	always @(posedge clk) begin
 		trap_d <= trapmake;
 		if (trapmake && !trap_d) begin

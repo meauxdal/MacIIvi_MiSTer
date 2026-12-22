@@ -36,7 +36,7 @@ module tb_iivi_post_trace;
 	endtask
 
 	reg [479:0] expected;
-	integer x, y, col, n;
+	integer x, y, col, n, v, seen;
 	initial begin
 		tick;
 		reset = 0;
@@ -108,6 +108,14 @@ module tb_iivi_post_trace;
 		reset = 1;
 		tick;
 		if (failed || dut.sample !== 0) $fatal(1, "reset");
-		$display("PASS: sticky failure, fault and ROM exit across interrupts, 120 digits, reset");
+		reset = 0;
+		seen = 0;
+		for (v = 0; v < 256; v = v + 1) begin
+			trap(v);
+			if ((v >= 2 && v <= 9) || (v >= 11 && v <= 24) || (v >= 32 && v <= 63))
+				seen = seen + 1;
+			if (dut.exc_cnt !== seen) $fatal(1, "vector %d filter", v);
+		end
+		$display("PASS: sticky failure, fault and ROM exit across interrupts, 120 digits, reset, vector filter");
 	end
 endmodule
