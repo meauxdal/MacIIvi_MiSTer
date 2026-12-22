@@ -209,6 +209,8 @@ module tb_mdc_sdram #(parameter CACHE = 0);
         if (de && !clipping) begin
             if (rgb !== ref_rgb)
                 $fatal(1, "Pixel mismatch at %0d,%0d: SDRAM %h BRAM %h", col, row, rgb, ref_rgb);
+            // No palette entry is black, so a black pixel was blanked.
+            if (rgb === 0) $fatal(1, "Blanked pixel at %0d,%0d", col, row);
             pixels = pixels + 1;
         end
         if (de && clipping && (row != 0 || col > 32) && rgb !== 0)

@@ -925,13 +925,11 @@ module nubus_video_mdc824 #(
     // ========================================================================
     reg [2:0] h_cnt_d;
     reg byte_sel_d;
-    reg blanking_d;
 
     always @(posedge clk) begin
         if (clk_video_en) begin
             h_cnt_d <= h_cnt[2:0];
             byte_sel_d <= fetch_byte_sel;
-            blanking_d <= blanking;
         end
     end
 
@@ -972,7 +970,7 @@ module nubus_video_mdc824 #(
         endcase
     end
 
-    wire pixel_valid = !blanking_d && scan_pixel_valid;
+    wire pixel_valid = !blanking && scan_pixel_valid;
     wire mono_mode = DEFAULT_MONOCHROME || monochrome;
     reg [23:0] clut_out;
     reg valid_out, mono_out;
