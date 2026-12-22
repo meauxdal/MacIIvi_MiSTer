@@ -2,6 +2,11 @@
 module tb_iivi_post_trace;
 	reg clk = 0, reset = 1, cpu_reset = 0, ce = 1, de = 0, vs_n = 1;
 	reg [31:0] pc = 0, d7 = 0, d6 = 0;
+	reg [31:0] addr = 32'h13572468, card = 32'h24681357;
+	reg [31:0] sdram = 32'h0badcafe, counts = 32'h11223344;
+	reg [15:0] opcode = 16'h4e75, bus = 16'h1234;
+	reg trapmake = 0;
+	reg [7:0] trap_vector = 0;
 	wire box, ink, failed;
 	iivi_post_trace dut (.*);
 
@@ -11,46 +16,87 @@ module tb_iivi_post_trace;
 			#1 clk = 0;
 		end
 	endtask
+	task step(input [31:0] to, input [15:0] op);
+		begin
+			pc = to;
+			opcode = op;
+			repeat (3) tick;
+		end
+	endtask
+	// The vector settles after trapmake rises.
+	task trap(input [7:0] vector);
+		begin
+			trapmake = 1;
+			tick;
+			trap_vector = vector;
+			repeat (3) tick;
+			trapmake = 0;
+			repeat (2) tick;
+		end
+	endtask
 
-	localparam [95:0] fault = 96'h408466bc_01234567_89abcdef;
+	reg [479:0] expected;
 	integer x, y, col, n;
 	initial begin
 		tick;
 		reset = 0;
 		vs_n = 0;
-		pc = 32'h408466bc;
-		tick;
-		if (failed || dut.sample !== {pc, d7, d6}) $fatal(1, "live");
+		step(32'h408466bc, 16'h4e71);
+		if (failed || dut.sample[479:384] !== {pc, d7, d6}) $fatal(1, "live");
 		vs_n = 1;
 		ce = 0;
+
+		// The wild jump, then a VBL that runs a driver in RAM.
+		step(32'h40801234, 16'h4e75);
+		step(32'h00200000, 16'h0000);
+		step(32'h00200010, 16'h0000);
+		trap(8'h19);
+		step(32'h40809000, 16'h4e90);
+		step(32'h00012000, 16'h4e71);
+		step(32'h40809002, 16'h4e73);
+		step(32'h00200014, 16'h0000);
+		if (dut.in_irq) $fatal(1, "interrupt return missed");
+		trap(8'h1a);
+		step(32'h4080a000, 16'h4e73);
+		step(32'h00200018, 16'h0000);
+		step(32'h003ff668, 16'h007f);
+		trap(8'h04);
+		step(32'h40802826, 16'h4e71);
+		trap(8'h0a);
+		d7 = 32'h0f;
+		d6 = 32'h03;
+		pc = 32'h40802310;
 		tick;
-		pc = 32'h40848dea;
-		{d7,d6} = fault[63:0];
-		tick;
-		{pc,d7,d6} = 0;
+		expected = {32'h40802826, d7, d6, addr, 16'h0, bus, opcode, 16'h0,
+		            card, sdram, counts, 32'h003ff668, 32'h007f0104, addr,
+		            32'h40801234, 32'h00200000, 32'h4e75021a};
+		{pc, d7, d6} = 0;
 		cpu_reset = 1;
 		tick;
 		cpu_reset = 0;
 		ce = 1;
 		vs_n = 0;
 		tick;
-		if (!failed || dut.sample !== fault) $fatal(1, "first failure lost");
+		if (!failed || dut.sample !== expected)
+			$fatal(1, "sample\n%h\n%h", dut.sample, expected);
 		vs_n = 1;
-		for (y = 0; y < 33; y = y + 1) begin
+		for (y = 0; y < 100; y = y + 1) begin
 			de = 1;
 			for (x = 0; x < 256; x = x + 1) begin
 				ce = 0;
 				tick;
-				if (box !== (y >= 16 && y < 32 && x >= 24 && x < 248))
+				if (box !== (y >= 16 && y < 96 && x >= 24 && x < 248))
 					$fatal(1, "box %d %d", x, y);
 				if (box) begin
 					col = (x - 32) / 8;
 					n = col - col / 9;
-					if (x < 32 || col % 9 == 8 || x >= 240 || x % 8 >= 6 || y < 18 || y >= 28) begin
+					if (x < 32 || col % 9 == 8 || x >= 240 || x % 8 >= 6 ||
+					    y % 16 < 2 || y % 16 >= 12) begin
 						if (ink !== 0) $fatal(1, "spacing");
 					end else begin
-						if (dut.digit !== fault[95-4*n -: 4]) $fatal(1, "digit %d", n);
-						if (ink !== dut.glyph[14-3*((y-18)/2)-(x%8)/2]) $fatal(1, "pixel");
+						if (dut.digit !== expected[479-96*(y/16-1)-4*n -: 4])
+							$fatal(1, "row %d digit %d", y / 16, n);
+						if (ink !== dut.glyph[14-3*((y%16-2)/2)-(x%8)/2]) $fatal(1, "pixel");
 					end
 				end
 				ce = 1;
@@ -62,6 +108,6 @@ module tb_iivi_post_trace;
 		reset = 1;
 		tick;
 		if (failed || dut.sample !== 0) $fatal(1, "reset");
-		$display("PASS: live PC, sticky POST failure, 24 hex digits and reset");
+		$display("PASS: sticky failure, fault and ROM exit across interrupts, 120 digits, reset");
 	end
 endmodule
