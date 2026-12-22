@@ -199,6 +199,7 @@ module tb_mdc_sdram #(parameter CACHE = 0);
         end
     end
     always @(posedge clk) if (checking && card.clk_video_en) begin
+        // Outputs show the pixel before h_cnt.
         row = card.v_cnt;
         col = card.h_cnt;
         #0.002;
@@ -210,9 +211,9 @@ module tb_mdc_sdram #(parameter CACHE = 0);
                 $fatal(1, "Pixel mismatch at %0d,%0d: SDRAM %h BRAM %h", col, row, rgb, ref_rgb);
             pixels = pixels + 1;
         end
-        if (de && clipping && (row != 0 || col >= 32) && rgb !== 0)
+        if (de && clipping && (row != 0 || col > 32) && rgb !== 0)
             $fatal(1, "Out-of-range pixel at %0d,%0d", col, row);
-        if (de && clipping && row == 0 && col < 32 && rgb != 0)
+        if (de && clipping && row == 0 && col <= 32 && rgb != 0)
             clipped_pixels = clipped_pixels + 1;
     end
 

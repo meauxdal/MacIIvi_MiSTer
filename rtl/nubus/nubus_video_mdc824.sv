@@ -153,7 +153,10 @@ module nubus_video_mdc824 #(
     // CLUT — 256 entries x 24-bit, stored as {B,G,R} (matches Snow palette
     // layout: low byte = R, mid = G, high = B).
     // ========================================================================
-    reg [23:0] clut [0:255];
+    (* ramstyle = "M10K" *) reg [23:0] clut [0:255];
+    reg clut_we;
+    reg [7:0] clut_waddr;
+    reg [23:0] clut_wdata;
     integer ci;
     initial begin
         for (ci = 0; ci < 256; ci = ci + 1)
@@ -324,9 +327,22 @@ module nubus_video_mdc824 #(
         end
     end
 
-    assign vga_hs = vga_hs_reg;
-    assign vga_vs = vga_vs_reg;
-    assign vga_blank = ~blanking;  // active-high DE
+    // One pixel late, to match the registered CLUT read.
+    reg hs_out, vs_out, de_out;
+    always @(posedge clk) begin
+        if (reset) begin
+            hs_out <= 1'b1;
+            vs_out <= 1'b1;
+            de_out <= 1'b0;
+        end else if (clk_video_en) begin
+            hs_out <= vga_hs_reg;
+            vs_out <= vga_vs_reg;
+            de_out <= ~blanking;
+        end
+    end
+    assign vga_hs = hs_out;
+    assign vga_vs = vs_out;
+    assign vga_blank = de_out;  // active-high DE
 
     // ========================================================================
     // VBL interrupt — Snow fires a 60 Hz vblank IRQ when enabled.
@@ -533,7 +549,9 @@ module nubus_video_mdc824 #(
                 16'h0207: begin
                     // palette byte sequence: R, G, B -> commit on 3rd
                     if (pal_cnt == 2'd2) begin
-                        clut[palette_addr[7:0]] <= {v, pal_wr[31:16]}; // {B,G,R}
+                        clut_we <= 1'b1;
+                        clut_waddr <= palette_addr[7:0];
+                        clut_wdata <= {v, pal_wr[31:16]}; // {B,G,R}
                         pal_wr <= 32'd0;
                         palette_addr <= palette_addr + 32'd1;
                         pal_cnt <= 2'd0;
@@ -553,6 +571,7 @@ module nubus_video_mdc824 #(
     // ========================================================================
     always @(posedge clk) begin
         irq_clear <= 1'b0;
+        clut_we <= 1'b0;
 
         if (reset) begin
             state <= S_IDLE;
@@ -955,10 +974,18 @@ module nubus_video_mdc824 #(
 
     wire pixel_valid = !blanking_d && scan_pixel_valid;
     wire mono_mode = DEFAULT_MONOCHROME || monochrome;
-    wire [7:0] mono_pixel = pixel_idx[0] ? 8'h22 : 8'hEE;
-    assign vga_r = pixel_valid ? (mono_mode ? mono_pixel : clut[pixel_idx][7:0])   : 8'd0;
-    assign vga_g = pixel_valid ? (mono_mode ? mono_pixel : clut[pixel_idx][15:8])  : 8'd0;
-    assign vga_b = pixel_valid ? (mono_mode ? mono_pixel : clut[pixel_idx][23:16]) : 8'd0;
+    reg [23:0] clut_out;
+    reg valid_out, mono_out;
+    always @(posedge clk) begin
+        if (clut_we) clut[clut_waddr] <= clut_wdata;
+        if (clk_video_en) clut_out <= clut[pixel_idx];
+    end
+    always @(posedge clk) if (clk_video_en) begin
+        valid_out <= pixel_valid;
+        mono_out <= pixel_idx[0];
+    end
+    wire [23:0] color = mono_mode ? {3{mono_out ? 8'h22 : 8'hEE}} : clut_out;
+    assign {vga_b, vga_g, vga_r} = valid_out ? color : 24'd0;
 
     // ========================================================================
     // JTAG debug exposures
