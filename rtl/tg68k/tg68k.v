@@ -76,7 +76,8 @@ module tg68k (
 	output [31:0] dbg_exe_pc,
 `ifdef IIVI_POST_TRACE
 	output [31:0] dbg_d7, dbg_d6,
-	output        dbg_trapmake,
+	output        dbg_trapmake, dbg_interrupt,
+	output [31:0] dbg_a7_o,
 	output [31:0] dbg_trap_vector,
 `endif
 	output [15:0] dbg_exe_opcode,
@@ -642,6 +643,8 @@ end
 		.debug_regfile_d7    ( dbg_d7             ),
 		.debug_regfile_d6    ( dbg_d6             ),
 		.debug_trap_vector   ( dbg_trap_vector    ),
+		.debug_interrupt     ( dbg_interrupt      ),
+		.debug_regfile_a7    ( dbg_a7_o           ),
 `endif
 
 		// F-line trap capture taps (always connected; latch block below)

@@ -3,7 +3,8 @@ module iivi_post_trace (
 	input [31:0] pc, d7, d6,
 	input [31:0] addr,
 	input [15:0] opcode,
-	input trapmake,
+	input trapmake, interrupt,
+	input [31:0] a7,
 	input [7:0] trap_vector,
 	input [15:0] bus,
 	input [31:0] card, sdram, counts,
@@ -11,12 +12,13 @@ module iivi_post_trace (
 	output box, ink,
 	output reg failed
 );
-	// Five rows of three 32-bit words, sampled each vsync:
+	// Six rows of three 32-bit words, sampled each vsync:
 	//   PC      D7               D6
 	//   ADDR    {stall, bus}     {opcode, peak stall}
 	//   card    sdram            counts
 	//   EPC     {EOP, n, vector} EADDR
 	//   FROM    TO               {FOP, irqs, vector}
+	//   JFROM   JTO              {JOP, in interrupt}
 	// stall: clk_sys cycles the current bus cycle (AS low) has lasted;
 	// peak: the longest since reset. Both saturate at $FFFF.
 	// Row 4 is the last exception (vectors 2-63) other than A-line and the
@@ -24,8 +26,9 @@ module iivi_post_trace (
 	// The ROM reports vectors 12-24 and 32-63 as system error 11.
 	// Row 5 is the last step from ROM to RAM: the PCs either side, the ROM
 	// opcode, and the count and vector of interrupts taken in RAM since.
-	// Zeroed RAM runs as ORI.B #0,D0, so a wild jump slides far from its
-	// target before it faults. Steps inside those interrupts are ignored.
+	// Row 6 is the last taken jump before the row 4 fault. Zeroed RAM runs
+	// as ORI.B #0,D0, so a wild jump slides far from its target before it
+	// faults. Rows 5 and 6 ignore steps inside interrupts.
 	// ROM $4957EB49: POST failure ($48DEA, test in D7, detail in D6) or Sad
 	// Mac entry ($2310; from $2826 on SysError, D6 = DSErrCode).
 	// Keep the first failure across Egret retries until a system reset.
@@ -43,75 +46,106 @@ module iivi_post_trace (
 	end
 
 	reg [31:0] prev_pc;
-	// trapmake is held through the trap microcode; the vector register
-	// settles while it is high, so qualify the exception at its end.
-	reg trap_d;
-	reg [31:0] trap_pc, trap_addr, exc_pc, exc_addr;
-	reg [15:0] trap_op, exc_op;
-	reg [7:0] trap_vec, exc_vec, exc_cnt;
-	wire fault = trap_vec >= 2 && trap_vec <= 63 && trap_vec != 10 &&
-	             !(trap_vec >= 25 && trap_vec <= 31);
+	reg [31:0] last_pc;
+	reg [15:0] last_op;
+	wire step = pc != last_pc;
 	always @(posedge clk) begin
-		trap_d <= trapmake;
-		if (trapmake && !trap_d) begin
+		last_pc <= pc;
+		if (step) last_op <= opcode;
+	end
+
+	// The kernel raises interrupt for IRQs, bus errors, address errors and
+	// trace, and trapmake for the rest. The vector is valid as they fall.
+	// A pending IRQ raises interrupt on the very edge trapmake falls.
+	reg trapmake_d, interrupt_d;
+	wire trap_start = (trapmake && !trapmake_d) || (interrupt && !interrupt_d);
+	wire trap_done = (!trapmake && trapmake_d) || (!interrupt && interrupt_d);
+	wire irq = trap_vector >= 25 && trap_vector <= 31;
+	wire fault = trap_vector >= 2 && trap_vector <= 63 && trap_vector != 10 &&
+	             !irq;
+	reg [31:0] trap_pc, trap_addr, trap_sp, exc_pc, exc_addr;
+	reg [15:0] trap_op, exc_op;
+	reg [7:0] exc_vec, exc_cnt;
+	reg [95:0] exc_jump;
+	reg in_irq;
+
+	// An interrupt ends at the RTE that restores its stack pointer. It may
+	// have hit a taken jump, so measure that step from where it hit.
+	reg [31:0] irq_pc, irq_sp;
+	reg [15:0] irq_op;
+	wire irq_end = last_op == 16'h4e73 && a7 == irq_sp;
+	wire [31:0] from = in_irq ? irq_pc : last_pc;
+	wire [15:0] from_op = in_irq ? irq_op : last_op;
+	// The longest instruction is 22 bytes; other steps are taken jumps.
+	wire [31:0] distance = pc - from;
+	reg [31:0] exit_from, exit_to, jump_from, jump_to;
+	reg [15:0] exit_op, jump_op;
+	reg [7:0] irq_cnt, irq_vec;
+	always @(posedge clk) begin
+		trapmake_d <= trapmake;
+		interrupt_d <= interrupt;
+		if (trap_start) begin
 			trap_pc <= pc;
-			trap_op <= opcode;
+			trap_op <= step ? opcode : last_op;
 			trap_addr <= addr;
+			trap_sp <= a7;
 		end
-		if (trapmake) trap_vec <= trap_vector;
 		if (reset) begin
 			exc_pc <= 0;
 			exc_op <= 0;
 			exc_vec <= 0;
 			exc_addr <= 0;
 			exc_cnt <= 0;
-		end else if (!trapmake && trap_d && fault) begin
+			exc_jump <= 0;
+		end else if (trap_done && fault) begin
 			exc_pc <= trap_pc;
 			exc_op <= trap_op;
-			exc_vec <= trap_vec;
+			exc_vec <= trap_vector;
 			exc_addr <= trap_addr;
+			exc_jump <= {jump_from, jump_to, jump_op, 15'd0, in_irq};
 			if (exc_cnt != 8'hff) exc_cnt <= exc_cnt + 1'd1;
 		end
 	end
 
-	wire in_rom = pc[31:28] == 4'h4;
-	wire was_rom = prev_pc[31:28] == 4'h4;
-	wire irq = trap_vec >= 24 && trap_vec <= 31;
-	reg [31:0] exit_from, exit_to, irq_pc;
-	reg [15:0] prev_op, exit_op;
-	reg [7:0] irq_cnt, irq_vec;
-	reg in_irq;
-	// An interrupt returns near where it hit; a short branch may have run.
-	wire [31:0] irq_dist = pc - irq_pc + 32'd128;
-	wire irq_return = in_irq && irq_dist < 256;
 	always @(posedge clk) begin
-		prev_op <= opcode;
 		if (reset || cpu_reset) begin
 			in_irq <= 0;
 			irq_cnt <= 0;
 			irq_vec <= 0;
-			if (reset) {exit_from, exit_to, exit_op} <= 0;
-		end else if (!trapmake && trap_d && irq && !in_irq && trap_pc[31:28] != 4'h4) begin
+			if (reset) begin
+				{exit_from, exit_to, exit_op} <= 0;
+				{jump_from, jump_to, jump_op} <= 0;
+			end
+		end else if (trap_done && irq && !in_irq) begin
 			in_irq <= 1;
 			irq_pc <= trap_pc;
-			irq_vec <= trap_vec;
-			if (irq_cnt != 8'hff) irq_cnt <= irq_cnt + 1'd1;
-		end else if (was_rom && !in_rom) begin
-			if (irq_return) in_irq <= 0;
-			else if (!in_irq) begin
-				exit_from <= prev_pc;
+			irq_op <= trap_op;
+			irq_sp <= trap_sp;
+			if (trap_pc[31:28] != 4'h4) begin
+				irq_vec <= trap_vector;
+				if (irq_cnt != 8'hff) irq_cnt <= irq_cnt + 1'd1;
+			end
+		end else if (step && (!in_irq || irq_end)) begin
+			in_irq <= 0;
+			if (distance > 22) begin
+				jump_from <= from;
+				jump_to <= pc;
+				jump_op <= from_op;
+			end
+			if (from[31:28] == 4'h4 && pc[31:28] != 4'h4) begin
+				exit_from <= from;
 				exit_to <= pc;
-				exit_op <= prev_op;
+				exit_op <= from_op;
 				irq_cnt <= 0;
 				irq_vec <= 0;
 			end
 		end
 	end
 
-	reg [479:0] sample;
-	wire [383:0] live = {addr, stall, bus, opcode, peak, card, sdram, counts,
+	reg [575:0] sample;
+	wire [479:0] live = {addr, stall, bus, opcode, peak, card, sdram, counts,
 	                     exc_pc, exc_op, exc_cnt, exc_vec, exc_addr,
-	                     exit_from, exit_to, exit_op, irq_cnt, irq_vec};
+	                     exit_from, exit_to, exit_op, irq_cnt, irq_vec, exc_jump};
 	always @(posedge clk) begin
 		if (reset) begin
 			failed <= 0;
@@ -142,14 +176,14 @@ module iivi_post_trace (
 		end
 	end
 
-	// Rows at lines 16-95, 16 lines each; groups of eight hex digits.
-	assign box = de && y[10:7] == 0 && y[6:4] != 0 && y[6:4] <= 5 &&
+	// Rows at lines 16-111, 16 lines each; groups of eight hex digits.
+	assign box = de && y[10:7] == 0 && y[6:4] != 0 && y[6:4] <= 6 &&
 	             x >= 24 && x < 248;
 	wire [4:0] col = x[7:3];
 	wire [4:0] index = col < 12 ? 5'd27 - col :
 	                   col < 21 ? 5'd28 - col : 5'd29 - col;
-	wire [6:0] row_base = 7'd120 - {y[6:4], 4'd0} - {y[6:4], 3'd0};
-	wire [3:0] digit = sample[{row_base + {2'd0, index}, 2'b00} +: 4];
+	wire [7:0] row_base = 8'd144 - {y[6:4], 4'd0} - {y[6:4], 3'd0};
+	wire [3:0] digit = sample[{row_base + {3'd0, index}, 2'b00} +: 4];
 	reg [14:0] glyph;
 	always @* begin
 		case (digit)
