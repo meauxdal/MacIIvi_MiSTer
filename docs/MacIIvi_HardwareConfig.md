@@ -121,6 +121,8 @@ penalty (`maciivx.cpp:242-261`).
 
 ## 2. Data-bus specifications (actual hardware)
 
+**Correction, 2026-12-24:** the 16-bit memory bus described below is wrong. Apple's Macintosh IIvx developer note says the 68030 "accesses RAM, ROM, and VRAM using 32-bit data transfers", and its block diagram shows D(0-31) from the CPU to all three. On the IIvi a ROM, RAM or VRAM cycle takes four clocks, one of them a wait state (eight on the Performa 600), and there are no burst transfers. `rtl/cpu/mc68030_iivi.sv` follows the note for RAM and ROM. The TG68K build still makes two 16-bit cycles. Source: [Apple Developer Note, chapter 1](https://leopard-adc.pepas.com/documentation/Hardware/Developer_Notes/Macintosh_CPUs-68K_Desktop/Mac_IIvx.pdf).
+
 Apple's own spec sheets describe the IIvi as a 68030 with a *"32-bit / 16-bit data
 path"*: the CPU is 32-bit, but the VASP narrows the **memory and I/O system to 16
 bits**, and the 68030 splits each 32-bit access into two 16-bit cycles. The CPU runs
