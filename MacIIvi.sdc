@@ -3,25 +3,59 @@
 # ----------------------------------------------------------------------------
 # TG68 kernel multicycle — REQUIRED for reliable timing closure.
 # ----------------------------------------------------------------------------
-# IIvi advances the kernel on phi1 only, at least two clk_sys edges apart.
-# TODO: Audit this exception for Performa 600. Its off-bus and cache-hit
-# beats can also advance on phi2, allowing consecutive clk_sys updates.
+# IIvi mode advances the kernel on phi1 only, two clk_sys edges apart, so
+# paths between registers gated by clkena_in/clkena_lw have two periods.
+# The registers below are NOT gated and get one period, both as source and
+# as destination:
+#   TG68K_PMMU_030          no clock enable anywhere in it
+#   pmmu_rd_carry           samples set_exec(pmmu_rd) on every clock
+#   fmt_err_*               debug latch, no clock enable
+#   pmmu_fault_was_cleared  set from the PMMU while clkena_lw is low
+#   ALU Flags[7:5]          cleared one clock after exec(to_CCR) rises
 # Keep wrapper state and external bus paths outside this exception.
-set_multicycle_path -setup -end 2 -from [get_keepers {*TG68KdotC_Kernel*}] -to [get_keepers {*TG68KdotC_Kernel*}]
-set_multicycle_path -hold  -end 1 -from [get_keepers {*TG68KdotC_Kernel*}] -to [get_keepers {*TG68KdotC_Kernel*}]
+#
+# PERFORMA 600 IS NOT COVERED. With cpu_turbo on, off-bus and cache-hit beats
+# also advance on phi2, so gated registers can change on consecutive clocks
+# and really have one period. The model is an OSD choice in the same bitstream,
+# so "timing met" with the exception on says nothing about that mode. Set
+# time_performa_600 to 1 to drop the exception and time both modes honestly.
+set time_performa_600 0
 
-# ----------------------------------------------------------------------------
-# CPU write-data -> SDRAM capture multicycle (clk_sys 32.5MHz -> clk_mem 65MHz).
-# ----------------------------------------------------------------------------
-# The wrapper asserts AS in state 1 and write strobes in state 3.
-# The kernel holds write data through the bus cycle, including DTACK waits.
-# SDRAM accepts the write at STATE_CMD_START and samples din two clk_mem
-# edges later at STATE_CMD_CONT. Only kernel data gets the extra period.
-# Keep other bus masters, mux selects and sd_drive_en single-cycle.
-set cpu_write_sources [get_keepers {*TG68KdotC_Kernel*}]
-set sdram_write_data [get_keepers {*sdram:sdram|sd_drive[*]*}]
-set_multicycle_path -setup -end 2 -from $cpu_write_sources -to $sdram_write_data
-set_multicycle_path -hold  -end 1 -from $cpu_write_sources -to $sdram_write_data
+set cpu_all   [get_keepers {*TG68KdotC_Kernel:tg68k|*}]
+set cpu_pmmu  [get_keepers {*TG68KdotC_Kernel:tg68k|TG68K_PMMU_030:*}]
+set cpu_carry [get_keepers -nowarn {*TG68KdotC_Kernel:tg68k|pmmu_rd_carry*}]
+set cpu_free  [get_keepers -nowarn {*TG68KdotC_Kernel:tg68k|fmt_err_* *TG68KdotC_Kernel:tg68k|pmmu_fault_was_cleared* *TG68K_ALU:ALU|Flags[5]* *TG68K_ALU:ALU|Flags[6]* *TG68K_ALU:ALU|Flags[7]*}]
+if {[get_collection_size $cpu_all] == 0 || [get_collection_size $cpu_pmmu] == 0 || [get_collection_size $cpu_carry] == 0} {
+	post_message -type error "MacIIvi.sdc: CPU, PMMU or pmmu_rd_carry registers not found; no CPU exceptions applied"
+} else {
+	set cpu_gated [remove_from_collection $cpu_all $cpu_pmmu]
+	set cpu_gated [remove_from_collection $cpu_gated $cpu_carry]
+	set cpu_gated [remove_from_collection $cpu_gated $cpu_free]
+	if {$time_performa_600} {
+		post_message -type info "MacIIvi.sdc: kernel timed at one period (IIvi and Performa 600)"
+	} else {
+		post_message -type critical_warning "MacIIvi.sdc: kernel has a two-period exception; Performa 600 mode is not covered by this timing"
+		set_multicycle_path -setup -end 2 -from $cpu_gated -to $cpu_gated
+		set_multicycle_path -hold  -end 1 -from $cpu_gated -to $cpu_gated
+	}
+
+	# ------------------------------------------------------------------------
+	# CPU write-data -> SDRAM capture (clk_sys 32.5MHz -> clk_mem 65MHz).
+	# ------------------------------------------------------------------------
+	# The wrapper asserts AS in state 1 and write strobes in state 3.
+	# The kernel holds write data through the bus cycle, including DTACK waits.
+	# SDRAM accepts the write at STATE_CMD_START and samples din two clk_mem
+	# edges later at STATE_CMD_CONT. Only kernel data gets the extra period.
+	# This holds in Performa 600 mode too: a bus cycle still starts on phi1.
+	# From the PMMU only mem_wdat qualifies. It is the walker's descriptor
+	# write data, loaded with mem_req and held until mem_ack, and the wrapper
+	# starts the bus cycle after that. No other ungated register gets it.
+	# Keep other bus masters, mux selects and sd_drive_en single-cycle.
+	set cpu_write_sources [add_to_collection $cpu_gated [get_keepers {*TG68KdotC_Kernel:tg68k|TG68K_PMMU_030:*|mem_wdat[*]*}]]
+	set sdram_write_data [get_keepers {*sdram:sdram|sd_drive[*]*}]
+	set_multicycle_path -setup -end 2 -from $cpu_write_sources -to $sdram_write_data
+	set_multicycle_path -hold  -end 1 -from $cpu_write_sources -to $sdram_write_data
+}
 
 # ----------------------------------------------------------------------------
 # Peripheral (VPA) read-data register — SCSI read-path fit-stabilization.

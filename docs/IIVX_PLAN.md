@@ -4,7 +4,7 @@ Target a third model in the MacIIvi core using the shared stock `boot0.rom` and 
 
 ## 1. Qualify the shared 32 MHz path
 
-- In `rtl/tg68k/tg68k.v`, the Performa 600 enable can advance off-bus work on both phi phases. In `MacIIvi.sdc`, the kernel-wide two-cycle exception assumes phi1 spacing. Run targeted single-cycle TimeQuest reports on the existing fit and check which failing paths can launch and capture on consecutive enabled edges. Narrow exceptions to paths with proven spacing and close timing on paths that can run every cycle. A ROM trace can confirm reachability and behavior. TimeQuest must confirm timing.
+- In `rtl/tg68k/tg68k.v`, the Performa 600 enable can advance off-bus work on both phi phases. In `MacIIvi.sdc`, the kernel's two-cycle exception assumes phi1 spacing, so a normal timing report does not cover the Performa 600. Set `time_performa_600` to 1 there to time both models. Run targeted single-cycle TimeQuest reports on the existing fit and check which failing paths can launch and capture on consecutive enabled edges. Narrow exceptions to paths with proven spacing and close timing on paths that can run every cycle. A ROM trace can confirm reachability and behavior. TimeQuest must confirm timing.
 - Check that the faster CPU keeps the existing bus cadence, including DTACK and BERR, PMMU walks, cache fills, SDRAM slots and peripheral clocks. The core currently uses a 32.5 MHz system clock with divided enables. Record that deviation from stock and assess the clock changes needed for closer timing separately.
 - Reuse `verilator/check_models.sh` for the short IIvi and Performa 600 ROM comparison. The existing frame-11 baseline covers early ROM execution. A later board boot to Finder is a separate check.
 
@@ -26,6 +26,8 @@ The worst path runs from `micro_state.pmove_decode` to `regfile_shadow[2][29]`. 
 Consecutive cache hits can advance opcode and decode one clock apart. The worst opcode paths traverse PMMU readback and `set_Z_error`. Stable RTL selects PMMU data for a current or upcoming PMOVE transfer, while only `div2` tests for zero. Even excluding both leaves a path through PMMU selection and ALU trap logic.
 
 The `exec~6` / `Selector120~0` loop feeds back through `pmmu_dn_read_wait`, `exec[89]` (pmmu_rd) and PMOVE controls. In that state `set_exec(pmmu_rd)` tests itself before asserting itself. Dn reads already launch `set(pmmu_rd)` into registered `exec`. Test retirement using the registered bit alone, including memory transfers and non-read PMMU operations sharing the wait state, before refitting.
+
+Dec 23: the loop is removed in RTL. The wait state now reads `pmmu_rd_carry`, a registered copy of `set_exec(pmmu_rd)`, as in danielb's SE/30 CPU, so the `no_loop` argument applies only to fits made before this change. `MacIIvi.sdc` no longer gives the PMMU and the other ungated kernel registers two periods. In the Dec 12 report above, 157 of the 1875 failing endpoints are PMMU registers (worst -4.237 ns) and 3 are ALU `Flags[7:5]` (worst -1.199 ns). These need one period in IIvi mode too, and the old exception hid them. Each endpoint lists only its worst path, so failures from the PMMU into the rest of the kernel are not counted.
 
 ## 2. Trace model detection and bring up the 68882
 
