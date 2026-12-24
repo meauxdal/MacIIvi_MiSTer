@@ -69,11 +69,12 @@ module iivi_post_trace (
 	reg [95:0] exc_jump;
 	reg in_irq;
 
-	// An interrupt ends at the RTE that restores its stack pointer. It may
-	// have hit a taken jump, so measure that step from where it hit.
+	// An interrupt ends once its stack frame is gone, by RTE or by a handler
+	// that resets SP (the ROM's timing loops). It may have hit a taken jump,
+	// so measure that step from where it hit.
 	reg [31:0] irq_pc, irq_sp;
 	reg [15:0] irq_op;
-	wire irq_end = last_op == 16'h4e73 && a7 == irq_sp;
+	wire irq_end = a7 >= irq_sp;
 	wire [31:0] from = in_irq ? irq_pc : last_pc;
 	wire [15:0] from_op = in_irq ? irq_op : last_op;
 	// The longest instruction is 22 bytes; other steps are taken jumps.

@@ -54,6 +54,15 @@ module tb_iivi_post_trace;
 		vs_n = 1;
 		ce = 0;
 
+		// The ROM's timing loops leave their handler by resetting SP.
+		irq(8'h19);
+		step(32'h40800866, 16'h4a29);
+		if (!dut.in_irq) $fatal(1, "interrupt ended early");
+		step(32'h4080086a, 16'h2e4b);
+		a7 = a7 + 8;
+		step(32'h4080086c, 16'h4ed2);
+		if (dut.in_irq) $fatal(1, "interrupt exit without RTE missed");
+
 		// The wild jump, then a VBL that runs a driver in RAM.
 		step(32'h40801234, 16'h4e75);
 		step(32'h00200000, 16'h0000);
