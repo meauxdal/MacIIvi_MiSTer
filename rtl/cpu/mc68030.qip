@@ -1,0 +1,17 @@
+# Bender's 68030, unmodified from MacIIfx_MiSTer rtl/cpu/mc68030 at a93be9e
+# (GPL-3.0-or-later, see mc68030/LICENSE), its IIvi bus adapter and PLL.
+# mc68030_top_trace.sv is the same CPU with outputs for the POST trace overlay
+# (scripts/gen_cpu_trace.py). Used when IIVI_MC68030 is defined.
+set_global_assignment -name SOURCE_FILE        [file join $::quartus(qip_path) mc68030/rom/mc68030_decode.memh ]
+set_global_assignment -name SOURCE_FILE        [file join $::quartus(qip_path) mc68030/rom/mc68030_ucode.memh ]
+set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) mc68030/mc68030_pkg.sv ]
+set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) mc68030/mc68030_ucode_rom.sv ]
+set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) mc68030/mc68030_pipe_au.sv ]
+set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) mc68030/mc68030_regfile.sv ]
+set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) mc68030/mc68030_eu.sv ]
+set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) mc68030/mc68030_pmmu.sv ]
+set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) mc68030/mc68030_cache_biu.sv ]
+set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) mc68030/mc68030_top.sv ]
+set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) mc68030_top_trace.sv ]
+set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) mc68030_iivi.sv ]
+set_global_assignment -name VERILOG_FILE       [file join $::quartus(qip_path) ../pll_iivi030.v ]

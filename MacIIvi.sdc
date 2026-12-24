@@ -21,11 +21,17 @@
 # time_performa_600 to 1 to drop the exception and time both modes honestly.
 set time_performa_600 0
 
-set cpu_all   [get_keepers {*TG68KdotC_Kernel:tg68k|*}]
-set cpu_pmmu  [get_keepers {*TG68KdotC_Kernel:tg68k|TG68K_PMMU_030:*}]
+# None of this applies to Bender's 68030 (IIVI_MC68030), which gets no
+# exceptions. Its registers run on clk_sys or on clk_cpu, half of clk_sys from
+# the same PLL, so paths between the two have one clk_sys period.
+set cpu_new   [get_keepers -nowarn {*mc68030_iivi:cpu030|*}]
+set cpu_all   [get_keepers -nowarn {*TG68KdotC_Kernel:tg68k|*}]
+set cpu_pmmu  [get_keepers -nowarn {*TG68KdotC_Kernel:tg68k|TG68K_PMMU_030:*}]
 set cpu_carry [get_keepers -nowarn {*TG68KdotC_Kernel:tg68k|pmmu_rd_carry*}]
 set cpu_free  [get_keepers -nowarn {*TG68KdotC_Kernel:tg68k|fmt_err_* *TG68KdotC_Kernel:tg68k|pmmu_fault_was_cleared* *TG68K_ALU:ALU|Flags[5]* *TG68K_ALU:ALU|Flags[6]* *TG68K_ALU:ALU|Flags[7]*}]
-if {[get_collection_size $cpu_all] == 0 || [get_collection_size $cpu_pmmu] == 0 || [get_collection_size $cpu_carry] == 0} {
+if {[get_collection_size $cpu_new] > 0} {
+	post_message -type info "MacIIvi.sdc: 68030 timed without exceptions"
+} elseif {[get_collection_size $cpu_all] == 0 || [get_collection_size $cpu_pmmu] == 0 || [get_collection_size $cpu_carry] == 0} {
 	post_message -type error "MacIIvi.sdc: CPU, PMMU or pmmu_rd_carry registers not found; no CPU exceptions applied"
 } else {
 	set cpu_gated [remove_from_collection $cpu_all $cpu_pmmu]
@@ -76,7 +82,9 @@ if {[get_collection_size $cpu_all] == 0 || [get_collection_size $cpu_pmmu] == 0 
 # a single 30.8 ns period (the "STA passes but HW fails" trap). periph_din_reg
 # is only CONSUMED during VPA reads, when its input is held stable by the CPU;
 # its fan-OUT (-> tg68_din_r, near the CPU) stays a normal single-cycle path and
-# is deliberately NOT relaxed. (Ported from MacLC 0c8844b; supersedes the earlier
+# is deliberately NOT relaxed. With IIVI_MC68030 the same cycles wait for an
+# E count of 8 after VMA goes out at 3, 20 clk_sys, and every other read goes
+# through cpu_din16 instead. (Ported from MacLC 0c8844b; supersedes the earlier
 # constraint-only relaxation `-from {*ncr5380*} -to {*tg68_din_r*}` — with the
 # register in place, all remaining direct paths into the CPU din latch must
 # close single-cycle.)

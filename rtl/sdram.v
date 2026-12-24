@@ -47,6 +47,14 @@ module sdram #(
 	input [1:0]         ds,         // upper/lower data strobe
 	input               oe,         // cpu/chipset requests read
 	input               we,         // cpu/chipset requests write
+`ifdef IIVI_MC68030
+	// 32-bit access in one slot: addr is even, and the second word is the next
+	// beat of the read burst or a second write command. Needs ENABLE_SCAN.
+	input               wide,
+	input [15:0]        din2,
+	input [1:0]         ds2,
+	output reg [15:0]   dout2,      // valid with dout
+`endif
 	output              ram_ready,  // 1 = dout holds valid data for addr
 	output              write_ready, // 1 = a write to addr reached CAS this slot
 	output reg [25:0]   dout_addr,
@@ -174,6 +182,9 @@ assign sd_we  = sd_cmd[0];
 assign sd_dqm = sd_addr[12:11];
 
 reg oe_latch, we_latch;
+`ifdef IIVI_MC68030
+reg wide_latch;
+`endif
 reg rfsh_chip = 1'b0;   // idle-slot refresh alternates between the two chips
 
 // Address-capture latch (2026-06-25): the SDRAM column (issued at the CAS phase,
@@ -442,6 +453,9 @@ always @(posedge clk_64) begin
 				sd_ba <= next_block[21:20];
 			end else if (choose_legacy) begin
 				{oe_latch, we_latch} <= card_req ? {card_single_read, card_wr} : {oe && !we, we};
+`ifdef IIVI_MC68030
+				wide_latch <= wide && !card_req;
+`endif
 				if (!card_req && we) dout_valid <= 1'b0;
 				scan_run <= 2'd0;
 				// Capture the access address NOW for the CAS column (see the
@@ -480,9 +494,25 @@ always @(posedge clk_64) begin
 			// Column: A10 selects auto precharge, A9=addr[24] (the 10th column
 			// bit on 64MB+ chips; always 0 for accesses below 32MB, so 32MB
 			// MT48LC16M16 modules are unaffected).
+`ifdef IIVI_MC68030
+			sd_addr <= {we_latch ? ~(card_slot ? card_ds : ds) : 2'b00,
+			            !ENABLE_SCAN || (we_latch && !wide_latch),
+			            addr_latch[24], addr_latch[22], addr_latch[7:0]};
+`else
 			sd_addr <= {we_latch ? ~(card_slot ? card_ds : ds) : 2'b00, !ENABLE_SCAN || we_latch,
 			            addr_latch[24], addr_latch[22], addr_latch[7:0]};
+`endif
 		end
+`ifdef IIVI_MC68030
+		// Second word of a 32-bit write, closing the row.
+		if (t == STATE_CMD_CONT + 3'd1 && we_latch && wide_latch) begin
+			sd_cmd <= CMD_WRITE;
+			sd_cs_r <= addr_latch[25];
+			sd_drive <= din2;
+			sd_drive_en <= 1'b1;
+			sd_addr <= {~ds2, 1'b1, addr_latch[24], addr_latch[22], addr_latch[7:1], 1'b1};
+		end
+`endif
 
 		// Data ready: latch dout AND publish it as valid for addr_latch, so the
 		// RAM-read DTACK in MacIIvi.sv only fires once this read has truly completed.
@@ -494,6 +524,9 @@ always @(posedge clk_64) begin
 				card_ready <= 1'b1;
 			end else begin
 				dout       <= ENABLE_SCAN ? legacy_read_data : sd_data;
+`ifdef IIVI_MC68030
+				dout2      <= sd_data;   // the beat after legacy_read_data
+`endif
 				dout_addr  <= addr_latch;
 				dout_valid <= 1'b1;
 			end

@@ -86,7 +86,11 @@ module emu
 		"SC1,IMGVHDHDA,SCSI disk (ID 1);",
 		"SC4,ISOTO*CUEBINCHD,CD-ROM (ID 3);",
 		"-;",
+`ifdef IIVI_MC68030   // this CPU has no 32 MHz mode yet
+		"O1,Model,Mac IIvi (16 MHz),Performa 600 (16 MHz);",
+`else
 		"O1,Model,Mac IIvi (16 MHz),Performa 600 (32 MHz);",
+`endif
 		// menumask bit 4 = SDRAM module >=64MB. 36/48MB stay inside chip 0;
 		// 68MB (chip 1) is hidden pending a hardware fix of that path.
 		"H4O234,Memory,8 MB,20 MB;",
@@ -158,11 +162,19 @@ module emu
 `endif
 	wire pll_locked;
 
+`ifdef IIVI_MC68030
+	wire clk_cpu;   // 16.25 MHz, rising with clk_sys
+	pll_iivi030 pll
+`else
 	pll pll
+`endif
 	(
 		.refclk(CLK_50M),
 		.outclk_0(clk_mem),
 		.outclk_1(clk_sys),
+`ifdef IIVI_MC68030
+		.outclk_2(clk_cpu),
+`endif
 		.locked(pll_locked)
 	);
 
@@ -1296,10 +1308,52 @@ module emu
 		                 1'b0, dskReadAddrInt[21:0]};
 	end
 
+`ifdef IIVI_MC68030
+	// SDRAM cycles for the 68030: one access per bus cycle. A served slot
+	// always delivers (reads by memoryLatch, writes at CAS), so DTACK can go
+	// out while the data is on its way. The CPU samples it as the slot ends
+	// and takes the data two clk_sys later, from registers. An access that
+	// starts with a slot takes four CPU clocks, as on the IIvi.
+	wire        cpu_mem  = selectRAM || selectROM || selectVRAM;
+	wire        cpu_wide = selectRAM || selectROM;   // VRAM stays 16 bits wide
+	reg         cpu_mem_served = 1'b0, cpu_mem_ack = 1'b0;
+	reg  [31:0] cpu_din32;
+	reg  [15:0] cpu_din16;
+	wire [15:0] sdram_out2;
+	always @(posedge clk_sys) begin
+		if (!_cpuReset || _cpuAS) begin
+			cpu_mem_served <= 1'b0;
+			cpu_mem_ack    <= 1'b0;
+		end else begin
+			if (cpu_mem && cpuBusControl && cpu_mem_slot && mem_latch_d)
+				cpu_mem_served <= 1'b1;
+			cpu_mem_ack <= cpu_mem_served;
+		end
+		if (cpuBusControl && memoryLatch)
+			cpu_din32 <= {sdram_out, sdram_out2};
+		cpu_din16 <= dataControllerDataOut;
+	end
+`ifdef IIVI_BENCH
+	reg cpu_mem_served_d = 1'b0;
+	always @(posedge clk_sys) begin
+		cpu_mem_served_d <= cpu_mem_served;
+		if (cpu_mem_served && memoryLatch && cpuBusControl && _cpuRW &&
+		    !cpu_mem_ack && !sdram_ram_ready)
+			$display("FAIL: served read without data at %h", cpuAddr);
+		if (cpu_mem_served && !cpu_mem_served_d && !_cpuRW && !selectROM &&
+		    !sdram_slot_served)
+			$display("FAIL: write acknowledged without a slot at %h", cpuAddr);
+	end
+`endif
+`endif
+
 	assign      _cpuVPA = fc7_iack ? 1'b0 : ((fc7_berr || slot_space) ? 1'b1 : ~(!_cpuAS && io_space && !selectSCSIDMA));
 	assign      _cpuDTACK = fc7_berr ? 1'b1 :
 	                        (slot_space && !_cpuAS) ? nubusAck_n :
 	                        selectSCSIDMA ? ~scsiDREQ :
+`ifdef IIVI_MC68030
+	                        cpu_mem ? ~cpu_mem_ack :
+`endif
 	                        (~(!_cpuAS && !io_space) | !dtack_en);
 
 	// ─────────────────────────────────────────────────────────────────────────
@@ -1337,7 +1391,11 @@ module emu
 	always @(posedge clk_sys) periph_din_reg <= dataControllerDataOut;
 	wire [15:0] cpu_din_muxed = slot_space      ? nubusDataOut :
 	                            vpa_periph_read ? periph_din_reg :
+`ifdef IIVI_MC68030
+	                                              cpu_din16;
+`else
 	                                              dataControllerDataOut;
+`endif
 
 	// ── Programmer's switch / Level-7 NMI (debug aid) ───────────────────────────
 	// An OSD button (status[5], the "R5" momentary trigger) fires a non-maskable
@@ -1458,6 +1516,63 @@ module emu
 	wire [31:0] post_d7, post_d6, post_a7, post_trap_vector;
 	wire        post_trapmake, post_interrupt;
 `endif
+`ifdef IIVI_MC68030
+	// RAM and ROM only: never I/O, VRAM, slot space or the boot overlay. The
+	// CPU sees this as CIIN.
+	wire cpu_cacheable = cpu_wide && !memoryOverlayOn && cpuFC != 3'b111;
+	wire cpu_phi2_due;
+	wire clk16_hold = cpu_en_n != cpu_phi2_due;
+	wire  [3:0] cpu_be;
+	wire [31:0] cpu_dout32;
+	assign cpu_walk_cycle = 1'b0;   // table walks are ordinary bus cycles
+	assign cpu_fill_cycle = 1'b0;
+
+	// Bender's 68030 (rtl/cpu/mc68030) on clk_cpu, half of clk_sys.
+	mc68030_iivi cpu030 (
+		.clk        ( clk_sys ),
+		.clk_cpu    ( clk_cpu ),
+		.reset      ( !_cpuReset ),
+		.phi1       ( cpu_en_p ),
+		.phi2       ( cpu_en_n ),
+		.phi2_due   ( cpu_phi2_due ),
+		.addr       ( tg68_a ),
+		.fc         ( { tg68_fc2, tg68_fc1, tg68_fc0 } ),
+		.as_n       ( tg68_as_n ),
+		.uds_n      ( tg68_uds_n ),
+		.lds_n      ( tg68_lds_n ),
+		.rw_n       ( tg68_rw ),
+		.longword   ( tg68_longword ),
+		.dout       ( tg68_dout ),
+		.din        ( cpu_din_muxed ),
+		.wide       ( cpu_wide ),
+		.be         ( cpu_be ),
+		.dout32     ( cpu_dout32 ),
+		.din32      ( cpu_din32 ),
+		.dtack_n    ( _cpuDTACK ),
+		.berr       ( cpu_berr ),
+		.cacheable  ( cpu_cacheable ),
+		.ipl        ( _cpuIPL ),
+		.reset_n    ( tg68_reset_n ),
+		.E_PosClkEn ( tg68_E_falling ),
+		.E_NegClkEn ( tg68_E_rising ),
+		.vma_n      ( tg68_vma_n ),
+		.vpa_n      ( _cpuVPA )
+`ifdef IIVI_POST_TRACE
+		,
+		.trace_pc     ( cpu_exe_pc ),
+		.trace_opcode ( cpu_exe_opcode ),
+		.trace_d7     ( post_d7 ),
+		.trace_d6     ( post_d6 ),
+		.trace_a7     ( post_a7 ),
+		.trace_trap   ( post_trapmake ),
+		.trace_vector ( post_trap_vector[9:2] )
+`endif
+	);
+`ifdef IIVI_POST_TRACE
+	assign post_interrupt = 1'b0;   // trace_trap covers every exception
+	assign {post_trap_vector[31:10], post_trap_vector[1:0]} = 24'd0;
+`endif
+`else
 	tg68k tg68k (
 		.clk        ( clk_sys      ),
 		.reset      ( !_cpuReset ),
@@ -1540,6 +1655,7 @@ module emu
 				.dbg_fline_last_op  ( cpu_fline_last_op  ),
 				.dbg_fline_meta     ( cpu_fline_meta     )
 			);
+`endif
 	
 	// On-chip framebuffer (BRAM): packed CPU VRAM write mirror (port A) +
 	// video scanline read (port B).
@@ -1556,6 +1672,9 @@ module emu
 	ac0
 	(
 		.clk(clk_sys),
+`ifdef IIVI_MC68030
+		.clk16_hold(clk16_hold),
+`endif
 		.clk8(clk8),
 		.clk8_en_p(clk8_en_p),
 		.clk8_en_n(clk8_en_n),
@@ -1836,8 +1955,8 @@ module emu
 	assign nubusAck_n   = nubus_no_card ? 1'b0    : nubusAck_card;
 
 	// JTAG In-System probes (SCSI / CPU loop sampler / ASC / video) + the
-	// fetch-history/reset-source forensic recorders. FPGA-only — never in
-	// verilator/sim.v (altsource_probe is an Altera primitive). Read with:
+	// fetch-history/reset-source forensic recorders. FPGA-only — never in the
+	// sim (verilator/sim.v; altsource_probe is an Altera primitive). Read with:
 	// bash scripts/read_probes.sh
 	//
 	// MACRO-GATED (USE_DEBUG_PROBES in MacIIvi.qsf) since the IIvi retarget:
@@ -2734,25 +2853,42 @@ module emu
 `ifdef IIVI_WRITABLE_FLOPPY
 	                         flop_slot      ? {2'd0, flop_slot_addr} :
 `endif
+`ifdef IIVI_MC68030
+	                         card_ext_slot  ? card_ext_addr :
+	                                          {memoryAddr[25:1], memoryAddr[0] & ~cpu_wide};
+	wire        sdram_wide = cpuBusControl && cpu_wide;
+`else
 	                         card_ext_slot  ? card_ext_addr : memoryAddr;
+`endif
 	wire [15:0] sdram_din  = download_cycle ? dio_data :
 `ifdef IIVI_WRITABLE_FLOPPY
 	                         flop_slot      ? flop_slot_data :
 `endif
 	                         card_ext_slot  ? mdc_vram_dout : memoryDataOut;
 	wire  [1:0] sdram_ds   = (download_cycle || flop_slot) ? 2'b11 :
+`ifdef IIVI_MC68030
+	                         sdram_wide     ? cpu_be[3:2] :
+`endif
 	                         card_ext_slot  ? 2'b11 : { !_memoryUDS, !_memoryLDS };
 	wire        sdram_we   = download_cycle ? (dio_write && !dio_floppy_oob) :
 `ifdef IIVI_WRITABLE_FLOPPY
 	                         flop_slot      ? flop_slot_we :
 `endif
+`ifdef IIVI_MC68030
+	                         card_ext_slot  ? card_ext_wr : !_ramWE && !cpu_mem_served;
+`else
 	                         card_ext_slot  ? card_ext_wr : !_ramWE;
+`endif
 	wire        sdram_oe   = download_cycle ? 1'b0 :
 `ifdef IIVI_WRITABLE_FLOPPY
 	                         flop_slot      ? !flop_slot_we :
 `endif
 	                         card_ext_slot  ? card_ext_rd :
+`ifdef IIVI_MC68030
+	                         ((!_ramOE || !_romOE) && !cpu_mem_served) || dskReadAckInt || dskReadAckExt;
+`else
 	                         (!_ramOE || !_romOE || dskReadAckInt || dskReadAckExt);
+`endif
 	wire [15:0] sdram_do   = download_cycle ? 16'hffff :
 	                         (dskReadAckInt || dskReadAckExt) ? extra_rom_data_demux :
 	                                                            sdram_out;
@@ -2844,6 +2980,12 @@ module emu
 		.we             ( sdram_we                 ),
 		.oe             ( sdram_oe                 ),
 		.dout           ( sdram_out                ),
+`ifdef IIVI_MC68030
+		.wide           ( sdram_wide               ),
+		.din2           ( cpu_dout32[15:0]         ),
+		.ds2            ( cpu_be[1:0]              ),
+		.dout2          ( sdram_out2               ),
+`endif
 		.ram_ready      ( sdram_ram_ready          ),
 		.write_ready    ( sdram_write_ready        ),
 		.legacy_served  ( sdram_slot_served ),
@@ -2879,7 +3021,11 @@ module emu
 	                      selectIWM       ? 4'h7 : selectVIA     ? 4'h8 :
 	                      selectASC       ? 4'h9 : selectSlot    ? 4'ha :
 	                      selectSuperSlot ? 4'hb : selectUnmapped ? 4'hc : 4'h0;
+`ifdef IIVI_MC68030
+	iivi_post_trace #(.ROWS(7)) post_trace (
+`else
 	iivi_post_trace post_trace (
+`endif
 		.clk(clk_sys), .reset(!n_reset), .cpu_reset(!_cpuReset),
 		.pc(cpu_exe_pc), .d7(post_d7), .d6(post_d6),
 		.addr(cpuAddr), .opcode(cpu_exe_opcode),
