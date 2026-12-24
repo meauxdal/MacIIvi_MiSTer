@@ -617,6 +617,7 @@ architecture logic of TG68KdotC_Kernel is
 	signal restore_ccr_value_mux : std_logic_vector(7 downto 0);
 	-- Note: Vectors 57 ($E4) and 58 ($E8) are 68851-only, not used on MC68030
 	-- Format Error debug latch signals
+	signal pmmu_rd_carry         : bit;  -- set_exec(pmmu_rd) one clock ago
 	signal fmt_err_latched       : std_logic;
 	signal fmt_err_rte_word      : std_logic_vector(15 downto 0);
 	signal fmt_err_pc            : std_logic_vector(31 downto 0);
@@ -9670,7 +9671,10 @@ PROCESS (clk, cpu, OP1out, OP2out, opcode, exe_condition, nextpass, micro_state,
                     -- BUG #388 FIX: Check set_exec(pmmu_rd) because set_exec doesn't propagate
                     -- to exec during micro-state transitions (setexecOPC='0'), and set(pmmu_rd)
                     -- doesn't persist across cycles.
-	                    IF exec(pmmu_rd)='1' OR set(pmmu_rd)='1' OR set_exec(pmmu_rd)='1' THEN
+	                    -- The carry is the register pmmu_rd_carry. Reading set_exec(pmmu_rd)
+	                    -- here, this process's own output, made a combinational latch
+	                    -- (Quartus warning 332125). Ported from danielb's SE/30 CPU.
+	                    IF exec(pmmu_rd)='1' OR set(pmmu_rd)='1' OR pmmu_rd_carry='1' THEN
 	                        set_exec(pmmu_rd) <= '1';  -- Persist to idle
 	                        -- PMMU readback writeback is valid only for Dn-mode PMOVE.
 	                        -- Memory-EA PMOVE retires through this state too; writing Regwrena
@@ -9694,7 +9698,7 @@ PROCESS (clk, cpu, OP1out, OP2out, opcode, exe_condition, nextpass, micro_state,
                     -- stage shifts the first post-PFLUSHA opcode fetch by half a cycle and
                     -- breaks immediate-long decode on the following instruction.
                     setstate <= "00";
-                    IF exec(pmmu_rd)='1' OR set(pmmu_rd)='1' OR set_exec(pmmu_rd)='1' THEN
+                    IF exec(pmmu_rd)='1' OR set(pmmu_rd)='1' OR pmmu_rd_carry='1' THEN
                         next_micro_state <= idle;
                     ELSE
                         next_micro_state <= idle;
@@ -9997,6 +10001,19 @@ PROCESS (clk, cpu, OP1out, OP2out, opcode, exe_condition, nextpass, micro_state,
 -----------------------------------------------------------------------------
 -- PMMU (68030) PMOVE register moves (Dn + memory read forms)
 -----------------------------------------------------------------------------
+
+  -- set_exec(pmmu_rd) as it stood one clock ago, for pmmu_dn_read_wait.
+  -- No clock enable: MacIIvi.sdc must keep it out of the two-period exception.
+  process(clk)
+  begin
+    if rising_edge(clk) then
+      if Reset = '1' then
+        pmmu_rd_carry <= '0';
+      else
+        pmmu_rd_carry <= set_exec(pmmu_rd);
+      end if;
+    end if;
+  end process;
 
   -- Drive PMMU register interface during PMOVE execution
   process(clk)
