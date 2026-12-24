@@ -384,6 +384,7 @@ always @(posedge clk_64) begin
 				sd_cmd <= CMD_LOAD_MODE;
 				sd_cs_r <= reset[0];
 				sd_addr <= MODE;
+				sd_ba <= 2'b00;           // required; a re-init finds the last bank
 			end
 
 		end

@@ -77,6 +77,8 @@ module tb_sdram_transactions #(parameter SCAN = 0);
              clocks - last_refresh[1] > REFRESH_LIMIT))
             $fatal(1, "Refresh gap exceeds %0d clocks", REFRESH_LIMIT);
 
+        if (!fixture && command === 3'b000 && sd_ba !== 2'b00)
+            $fatal(1, "LOAD MODE with bank %b", sd_ba);
         if (!fixture && init_step[chip] < 10 && command < 3'b111) begin
             case (init_step[chip])
                 0: begin
@@ -364,6 +366,21 @@ module tb_sdram_transactions #(parameter SCAN = 0);
         if (max_refresh_gap != 256) $fatal(1, "Unexpected mixed refresh gap %0d", max_refresh_gap);
         $display("Mixed slots: maximum per-chip refresh gap %0d clocks", max_refresh_gap);
 
+        // A reset re-runs the ladder after normal accesses to another bank.
+        transact(1, RAM, 16'h1357, 3, 0);
+        we = 0;
+        oe = 0;
+        init = 1;
+        repeat (16) tick();
+        init = 0;
+        repeat (1024 * 8) tick();
+        transact(0, RAM, 16'h1357, 0, 0);
+        while (slot != 2) idle_slot();
+        idle_slot();
+        last_refresh[0] = clocks;
+        last_refresh[1] = clocks;
+        $display("Passed re-init with contents kept");
+
         if (SCAN) begin
             refresh_guard = 1;
             scan_line(LINE_BASE, 0, 0);
@@ -432,7 +449,7 @@ module tb_sdram_transactions #(parameter SCAN = 0);
     end
 
     initial begin
-        repeat (40000) @(posedge clk);
+        repeat (50000) @(posedge clk);
         $fatal(1, "SDRAM bench watchdog");
     end
 endmodule
