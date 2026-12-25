@@ -86,7 +86,9 @@ module emu
 		"SC1,IMGVHDHDA,SCSI disk (ID 1);",
 		"SC4,ISOTO*CUEBINCHD,CD-ROM (ID 3);",
 		"-;",
-`ifdef IIVI_CPU32      // MacPerforma600.qpf
+`ifdef IIVI_IIVX       // MacIIvx.qpf
+		"-Mac IIvx (32 MHz);",
+`elsif IIVI_CPU32      // MacPerforma600.qpf
 		"-Performa 600 (32 MHz);",
 `elsif IIVI_MC68030   // 16 MHz here; MacPerforma600.qpf runs at 32
 		"O1,Model,Mac IIvi (16 MHz),Performa 600 (16 MHz);",
@@ -287,10 +289,13 @@ module emu
 
 	// Model selects the box ID and CPU speed. The bus stays at 16 MHz.
 	wire [2:0] status_mem     = cfg[4:2];
-`ifdef IIVI_CPU32
-	wire       status_machine = 1'b1;       // always a Performa 600
+	// 0 = IIvi 16MHz, 1 = P600 32MHz, 2 = IIvx 32MHz
+`ifdef IIVI_IIVX
+	wire [1:0] status_machine = 2'd2;
+`elsif IIVI_CPU32
+	wire [1:0] status_machine = 2'd1;
 `else
-	wire       status_machine = cfg[1];     // 0 = IIvi 16MHz, 1 = P600 32MHz
+	wire [1:0] status_machine = {1'b0, cfg[1]};
 `endif
 
 	// hps_io block-device buses (all VDNUM devices)
@@ -1534,8 +1539,11 @@ module emu
 	assign cpu_fill_cycle = 1'b0;
 
 	// Bender's 68030 (rtl/cpu/mc68030). The IIvi runs it on clk_cpu, half of
-	// clk_sys; the Performa 600 runs it on clk_sys.
-`ifdef IIVI_CPU32
+	// clk_sys; the Performa 600 and the IIvx run it on clk_sys. The IIvx adds
+	// Bender's 68882 (rtl/fpu/mc68882).
+`ifdef IIVI_IIVX
+	mc68030_iivi #(.FAST(1), .FPU(1)) cpu030 (
+`elsif IIVI_CPU32
 	mc68030_iivi #(.FAST(1)) cpu030 (
 `else
 	mc68030_iivi cpu030 (
@@ -1596,7 +1604,7 @@ module emu
 		.phi1       ( cpu_en_p  ),
 		.phi2       ( cpu_en_n  ),
 		.cpu        ( 2'b10 ),  // 68030 (Mac LC II); old selectable form: {status_cpu[1], |status_cpu}
-		.cpu_turbo  ( status_machine ),   // P600: 2x off-bus beats (reset-latched)
+		.cpu_turbo  ( status_machine[0] ),   // P600: 2x off-bus beats (reset-latched)
 		.ram_size_bytes ( ram_size_bytes ),  // bounds the cacheable-RAM decode
 		// Line-fill capture strobe: TRUE only on edges where din is the LIVE
 		// passthrough of the fill word's just-served SDRAM data. Every term is
@@ -2440,7 +2448,7 @@ module emu
 		.selectPseudoVIA(selectPseudoVIA),
 		.pseudovia_data_in(pseudovia_dout),
 		.selectBoxID(selectBoxID),
-		.machine_p600(status_machine),
+		.machine(status_machine),
 		.selectUnmapped(selectUnmapped),
 		
 		// peripherals

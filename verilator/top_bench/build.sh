@@ -3,11 +3,13 @@
 #   verilator/top_bench/build.sh <build dir> [old] [irq] [verilator options]
 # Then, from the repo root:
 #   <build dir>/Vtb_top +frames=600 +shot=100 +out=<dir> [+fill=<seed>] [+rom=<file>]
-# old builds the TG68K CPU. +define+IIVI_CPU32=1 builds the Performa 600. +fill starts the SDRAM with random data.
+# old builds the TG68K CPU. +define+IIVI_CPU32=1 builds the Performa 600, with
+# +define+IIVI_IIVX=1 the IIvx. +fill starts the SDRAM with random data.
 set -eu
+fpu=rtl/fpu/mc68882/mc68882
 dir=$(realpath -m "$1"); shift
 cd "$(dirname "$0")/../.."
-cpu="+define+IIVI_MC68030=1 $(ls rtl/cpu/mc68030/*.sv | grep -v _pkg) rtl/cpu/mc68030_top_trace.sv rtl/cpu/mc68030_iivi.sv"
+cpu="+define+IIVI_MC68030=1 $(ls rtl/cpu/mc68030/*.sv | grep -v _pkg) rtl/cpu/mc68030_top_trace.sv rtl/cpu/mc68030_iivi.sv ${fpu}_reg_rom.sv ${fpu}_apu.sv ${fpu}_cir_biu.sv ${fpu}_top.sv"
 if [ "${1:-}" = old ]; then
 	shift
 	cpu="rtl/tg68k/TG68KdotC_Kernel.v rtl/tg68k/TG68K_Cache_030.v rtl/tg68k/tg68k.v"
@@ -28,7 +30,7 @@ verilator --cc --exe --build -j 16 -O3 --x-assign fast --x-initial fast \
 	-I"$dir" -I. -Irtl -Irtl/uart -Irtl/egret -Iverilator/top_bench \
 	+define+IIVI_BENCH=1 +define+IIVI_POST_TRACE=1 $egret \
 	+define+USE_ASC_AUDIO=1 +define+IIVI_WRITABLE_FLOPPY=1 "$@" \
-	verilator/top_bench/stubs.sv rtl/cpu/mc68030/mc68030_pkg.sv $cpu \
+	verilator/top_bench/stubs.sv rtl/cpu/mc68030/mc68030_pkg.sv ${fpu}_pkg.sv $cpu \
 	verilator/top_bench/tb_top.sv verilator/top_bench/sdram_chip.sv MacIIvi.sv \
 	$(sed -n 's/^set_global_assignment -name [A-Z]*VERILOG_FILE \(.*\)$/\1/p' files.qip | tr -d '\r' |
 	  grep -v 'pll_video.v\|egret_behavioral\|^MacIIvi.sv') \

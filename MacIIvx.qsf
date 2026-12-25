@@ -1,0 +1,8 @@
+# Mac IIvx: the MacIIvi core with its 68030 at 32.5 MHz, a 68882 and the IIvx
+# box ID. The board's bus stays at 16 MHz. The 32 KB cache is not built yet.
+source MacIIvi.qsf
+set_global_assignment -name VERILOG_MACRO "IIVI_CPU32=1"
+set_global_assignment -name VERILOG_MACRO "IIVI_IIVX=1"
+
+# As in MacIIfx.qsf: the rest of the core is optimized for speed.
+set_instance_assignment -name OPTIMIZATION_TECHNIQUE BALANCED -to "emu:emu|mc68030_iivi:cpu030|mc68882_top:g_fpu.fpu"

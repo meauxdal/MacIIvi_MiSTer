@@ -1,6 +1,6 @@
 # Macintosh IIvx implementation plan
 
-Target a third model in the MacIIvi core using the shared stock `boot0.rom` and VASP peripherals. A stock IIvx has a 31.3344 MHz 68030 and MC68882, a 15.6672 MHz VASP clock, and a 32 KiB motherboard cache. System software should report Gestalt machine type 48. The IIvi and Performa 600 should report 44 and 45, respectively. [Apple Developer Note, Chapters 1 and 2](https://leopard-adc.pepas.com/documentation/Hardware/Developer_Notes/Macintosh_CPUs-68K_Desktop/Mac_IIvx.pdf)
+The IIvx is its own project, `MacIIvx.qpf`, on the MacIIvi core with the shared stock `boot0.rom` and VASP peripherals. It takes the Performa 600's clocks (`IIVI_CPU32`) and adds the 68882 and its box ID (`IIVI_IIVX`). The cache is still to do. It has not been built in Quartus. A stock IIvx has a 31.3344 MHz 68030 and MC68882, a 15.6672 MHz VASP clock, and a 32 KiB motherboard cache. System software should report Gestalt machine type 48. The IIvi and Performa 600 should report 44 and 45, respectively. [Apple Developer Note, Chapters 1 and 2](https://leopard-adc.pepas.com/documentation/Hardware/Developer_Notes/Macintosh_CPUs-68K_Desktop/Mac_IIvx.pdf)
 
 ## 1. Qualify the shared 32 MHz path
 
@@ -33,15 +33,30 @@ Dec 23: the loop is removed in RTL. The wait state now reads `pmmu_rd_carry`, a 
 
 ## 2. Trace model detection and bring up the 68882
 
-- Reserve `$A55A2015` for IIvx. The [stock ROM mapping](VASP_RETARGET.md#machine-variants-one-board-one-rom-three-personalities) gives Gestalt 45 for the P600 decoder's `$A55A2011`. Verify boot and machine and FPU types on the same clean System installation. Use [MAME maciivx](https://github.com/mamedev/mame/blob/master/src/mame/apple/maciivx.cpp) as a reference for the IIvx address map and ROM probe.
-- Evaluate `MacSE30_MiSTer_db0` at `d3f03a8` for licensing and fit. Compare its TG68 CpID 1 handling and `rtl/se30_machine.v` bus wiring alongside `rtl/fpu/se30_fpu*.v`. Review `sim/cpfpu` and `sim/fpu` for reusable tests. Verify the ROM probe, operand formats, extended precision, rounding, exceptions and `FSAVE`/`FRESTORE`. Preserve missing-coprocessor behavior in the existing profiles. Enable the FPU by default for IIvx when its tests pass.
+- The box ID is `$A55A2015`. `verilator/tb_model_id.sv` checks all three models against the [stock ROM's table](VASP_RETARGET.md#machine-variants-one-board-one-rom-three-personalities): Gestalt 44, 45 and 48. Use [MAME maciivx](https://github.com/mamedev/mame/blob/master/src/mame/apple/maciivx.cpp) as a reference for the IIvx address map and ROM probe.
+- The FPU is Bender's 68882 (`rtl/fpu/mc68882`, unmodified from MacIIfx_MiSTer a93be9e, GPL-3.0-or-later), on the CPU's own pins inside `rtl/cpu/mc68030_iivi.sv`. `verilator/fpu_bench/run.sh` runs the IIfx's FPU test through our adapter on a 32-bit port, a 16-bit port, and with interrupts whose handler saves, uses and restores the FPU. All 50 checks pass in each.
+- Bender's CPU restarts an FPU instruction that an interrupt lands on while the FPU says busy. The 68030 should stack a mid-instruction frame and go back to polling (MC68881/68882 User's Manual, 6.2.5). Restarted, an `FADD` ran two or three times and gave a wrong sum. The IIfx has the same fault. The wrapper clears Interrupts Allowed in the busy reply, so interrupts wait for the instruction to end. The proper fix is a format $9 frame in the CPU's microcode.
+- **The FPU is slow.** Register to register, from one command to the next with an `FNOP` between, in CPU clocks on `verilator/fpu_bench`. The other two sit in the same socket, clocked at the CPU's rate:
+
+| Instruction | Bender's 68882 | Mac II's 68881 (Kitrinx) | SE/30's 68882 |
+|---|---:|---:|---:|
+| FMOVE | 174 | 60 | 62 |
+| FADD | 246 | 86 | 84 |
+| FMUL | 2,134 | 100 | 98 |
+| FDIV | 3,356 | 134 | 136 |
+| FSQRT | 4,374 | 130 | 134 |
+| FSINCOS | 10,672 | 458 | 480 |
+| FETOX | 11,002 | 542 | 530 |
+| FLOGN | 11,974 | 576 | 552 |
+
+  An interrupt can wait as long as the instruction runs: 17,118 clocks (0.5 ms) for `FSINCOS` of 10.
+- Choosing another FPU: the SE/30's (`rtl/fpu/se30_fpu*.v`) takes 5,460 to 6,390 ALMs and its datapath is timed for the IIci's 25 MHz, not 32. The Mac II's (`rtl/m68881`, MIT) takes 3,979 ALMs and no block RAM, runs at 16 MHz there, and saves 68881 frames, so software would not see a 68882. In this socket the IIfx's test passes 42 of 50 on the SE/30's and 39 on the Mac II's, mostly in its FSAVE and trap checks. Those are not explained yet: some expect Bender's frames.
 
 ## 3. Model and fit the 32 KiB motherboard cache
 
 - Use Apple and board evidence to establish address coverage, cache inhibit, fill and write policy, and reset behavior. Apple documents three CPU cycles for a ROM hit and eight for a miss, write-through RAM with eight-cycle writes, and no burst transfers or snooping. Implement this at the physical memory interface and verify interaction with the 68030's existing L1 caches and PMMU. Test RAM and ROM hits, conflicts, byte and word writes, overlay/reset, and cache-inhibited accesses to I/O and VRAM. Measure L2 cycle counts with L1 disabled and validate with L1 enabled. [Apple Developer Note, Chapter 1](https://leopard-adc.pepas.com/documentation/Hardware/Developer_Notes/Macintosh_CPUs-68K_Desktop/Mac_IIvx.pdf)
-- The Dec 12 seed-5 fit used 40,728 of 41,910 ALMs and 536 of 553 M10Ks. Thirty-two KiB of data alone takes at least 26 M10Ks if stored entirely in block RAM, before tags and packing overhead. Measure the FPU and cache costs together. If needed for fit, require SDRAM-backed MDC video for IIvx once its timing and graphics checks pass.
+- The Performa 600 (2026-12-25, timing met) uses 35,316 of 41,910 ALMs and 258 of 553 M10Ks, 488 ALMs of it the POST trace overlay. Bender's figures for the 68882 are 3,143 ALMs and 81 M10Ks. Thirty-two KiB of data takes at least 26 M10Ks before tags; the IIfx's 32 KB cache takes 36. CD audio, about 3,000 ALMs, is the largest optional block.
 
-## 4. Add and validate the model selection
+## 4. Validate
 
-- Keep the existing `Model` values on status bit 1 and keep selection reset-applied. Verify unused status bits and MiSTer menu encoding before choosing how to expose IIvx. Check `Changes pending`, Apply and old saved `.CFG` files. Bump the config version if an existing assignment must move. Add the matching Verilator selection and document the model when it is ready.
 - Release gate: fit with timing closed on all valid CPU enables, verify cold and warm boots on MiSTer, and reach Finder on System 7.1 with Enabler 001 and System 7.5.5. Check Gestalt machine type 48, the 68882 probe and arithmetic, and cache timing and correctness. Smoke-test built-in and NuBus video, ADB, floppy, and SCSI/CD. Repeat the short ROM and board boot checks for IIvi and Performa 600 with their saved selections.

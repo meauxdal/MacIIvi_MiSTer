@@ -17,9 +17,13 @@
 // FAST=1, the Performa 600: 32.5 and 65 MHz, so clk_cpu is clk. The board's
 // bus still runs at 16 MHz, as VASP's does, so an adapter runs each cycle
 // again in the board's time and holds the CPU until it is done.
+//
+// FPU=1, the IIvx: Bender's 68882 as coprocessor 1, on the CPU's own pins and
+// clocks. Its cycles never reach the board.
 
 module mc68030_iivi #(
-	parameter FAST = 0
+	parameter FAST = 0,
+	parameter FPU  = 0
 ) (
 	input  wire        clk,
 	input  wire        clk_cpu,
@@ -98,23 +102,26 @@ module mc68030_iivi #(
 	wire [31:0] cpu_a, cpu_do;
 	wire  [2:0] cpu_fc;
 	wire  [1:0] cpu_siz;
-	wire        cpu_rw_n, cpu_as_n, ocs_n, reset_oe;
+	wire        cpu_rw_n, cpu_as_n, cpu_ds_n, ocs_n, reset_oe;
 	wire [31:0] cpu_di;
 	wire        cpu_dsack0_n, cpu_dsack1_n, cpu_berr_n, cpu_avec_n, cpu_ciin_n;
 	wire        cpu_space = (cpu_fc == 3'b111);
 	wire        cpu_iack  = cpu_space && (cpu_a[19:16] == 4'hF);
+	wire        cpu_fpu   = (FPU != 0) && cpu_space && (cpu_a[19:13] == 7'b0010_001);
 
-	// The board's bus
+	// The board's bus, and its answer to the CPU
 	wire  [1:0] siz;
+	wire [31:0] bus_di;
+	wire        bus_dsack0_n, bus_dsack1_n;
 	wire [31:0] board_do;
 	wire        iack = (fc == 3'b111) && (addr[19:16] == 4'hF);
 	wire        ready;
 
 	// Nothing on the board answers CPU space, apart from interrupt
-	// acknowledges. Those cycles end in a bus error here and never reach the
-	// board, whose decoder ignores FC: the ROM's probes and FPU accesses would
-	// otherwise land in RAM at $2xxxx.
-	wire        no_device = cpu_space && !cpu_iack;
+	// acknowledges. Without an FPU those cycles end in a bus error here and
+	// never reach the board, whose decoder ignores FC: the ROM's probes and FPU
+	// accesses would otherwise land in RAM at $2xxxx.
+	wire        no_device = cpu_space && !cpu_iack && !cpu_fpu;
 
 `ifdef IIVI_POST_TRACE
 	wire        trace_exc, trace_dispatch, trace_we;
@@ -138,7 +145,7 @@ module mc68030_iivi #(
 		.rw           (cpu_rw_n),
 		.rmc_n        (),
 		.as_n         (cpu_as_n),
-		.ds_n         (),
+		.ds_n         (cpu_ds_n),
 		.dben_n       (),
 		.ecs_n        (),
 		.ocs_n        (ocs_n),
@@ -189,6 +196,47 @@ module mc68030_iivi #(
 	);
 
 	// ------------------------------------------------------------------
+	// FPU, reset with the board by a RESET instruction
+	// ------------------------------------------------------------------
+	wire [31:0] fpu_di;
+	wire        fpu_dsack0_n, fpu_dsack1_n;
+	generate if (FPU) begin : g_fpu
+		logic fpu_reset;
+		initial fpu_reset = 1'b1;
+		always @(posedge clk_cpu) fpu_reset <= reset | reset_oe;
+		mc68882_top fpu (
+			.clk_80       (clk_bus),
+			.clk_40       (clk_cpu),
+			.reset        (fpu_reset),
+			.fpu_cs       (cpu_fpu && !cpu_as_n),
+			.cpu_as_n     (cpu_as_n),
+			.cpu_ds_n     (cpu_ds_n),
+			.cpu_rw       (cpu_rw_n),
+			.cpu_siz      (cpu_siz),
+			.cpu_addr     (cpu_a[4:0]),
+			.cpu_wdata    (cpu_do),
+			.fpu_rdata    (fpu_di),
+			.fpu_dsack0_n (fpu_dsack0_n),
+			.fpu_dsack1_n (fpu_dsack1_n)
+		);
+	end else begin : g_fpu
+		assign fpu_di       = 32'd0;
+		assign fpu_dsack0_n = 1'b1;
+		assign fpu_dsack1_n = 1'b1;
+	end endgenerate
+
+	// The CPU would take an interrupt while the FPU says busy, but it then
+	// starts the instruction over instead of going back to polling, and the FPU
+	// runs it twice. Clear Interrupts Allowed in that reply, so the interrupt
+	// waits for the end of the instruction.
+	wire        fpu_busy    = (cpu_a[4:1] == 4'd0) && fpu_di[31] && (fpu_di[28:25] == 4'b0100);
+	wire [31:0] fpu_reply   = fpu_di & ~{7'd0, fpu_busy, 24'd0};
+
+	assign cpu_di       = cpu_fpu ? fpu_reply    : bus_di;
+	assign cpu_dsack0_n = cpu_fpu ? fpu_dsack0_n : bus_dsack0_n;
+	assign cpu_dsack1_n = cpu_fpu ? fpu_dsack1_n : bus_dsack1_n;
+
+	// ------------------------------------------------------------------
 	// CPU pins to board bus
 	// ------------------------------------------------------------------
 	generate if (FAST) begin : g_bus
@@ -208,7 +256,7 @@ module mc68030_iivi #(
 		// The answer to the CPU, held until its AS rises.
 		logic        ack_q, wide_q, berr_q, avec_q, cache_q;
 		logic [15:0] din_q;
-		wire         request = !cpu_as_n && !old;
+		wire         request = !cpu_as_n && !old && !cpu_fpu;
 		initial begin
 			{a_q, do_q}                      = 64'd0;
 			{fc_q, siz_q}                    = 5'd0;
@@ -282,9 +330,9 @@ module mc68030_iivi #(
 		assign as_n         = as_q;
 		assign board_do     = do_q;
 		assign longword     = long_q;
-		assign cpu_di       = wide_q ? din32 : {din_q, din_q};
-		assign cpu_dsack0_n = ~(ack_q && wide_q);
-		assign cpu_dsack1_n = ~ack_q;
+		assign bus_di       = wide_q ? din32 : {din_q, din_q};
+		assign bus_dsack0_n = ~(ack_q && wide_q);
+		assign bus_dsack1_n = ~ack_q;
 		assign cpu_berr_n   = ~berr_q;
 		assign cpu_avec_n   = ~avec_q;
 		assign cpu_ciin_n   = cache_q;
@@ -298,12 +346,12 @@ module mc68030_iivi #(
 		assign fc           = cpu_fc;
 		assign siz          = cpu_siz;
 		assign rw_n         = cpu_rw_n;
-		assign as_n         = cpu_as_n | no_device;
+		assign as_n         = cpu_as_n | no_device | cpu_fpu;
 		assign board_do     = cpu_do;
 		assign longword     = long_q;
-		assign cpu_di       = wide ? din32 : {din, din};
-		assign cpu_dsack0_n = ~(ready && wide);
-		assign cpu_dsack1_n = ~ready;
+		assign bus_di       = wide ? din32 : {din, din};
+		assign bus_dsack0_n = ~(ready && wide);
+		assign bus_dsack1_n = ~ready;
 		assign cpu_berr_n   = ~(berr || (no_device && !cpu_as_n));
 		assign cpu_avec_n   = ~(cpu_iack && !cpu_as_n);
 		assign cpu_ciin_n   = cacheable;

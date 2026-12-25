@@ -1,5 +1,6 @@
 set_global_assignment -name QIP_FILE rtl/tg68k/TG68K.qip
 set_global_assignment -name QIP_FILE rtl/cpu/mc68030.qip
+set_global_assignment -name QIP_FILE rtl/fpu/mc68882.qip
 set_global_assignment -name VERILOG_FILE rtl/sdram.v
 set_global_assignment -name VERILOG_FILE rtl/scsi.v
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/ncr5380.sv

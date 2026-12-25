@@ -68,7 +68,7 @@ module dataController_top(
 	input selectPseudoVIA,
 	input [7:0] pseudovia_data_in,
 	input selectBoxID,            // $5FFFFFFC machine-ID longword
-	input machine_p600,           // 0 = Mac IIvi, 1 = Performa 600
+	input [1:0] machine,          // 0 = Mac IIvi, 1 = Performa 600, 2 = IIvx
 	input selectUnmapped,
 
 	// RAM/ROM:
@@ -370,9 +370,9 @@ module dataController_top(
     wire [15:0] pviaDataOut_full = {pseudovia_data_in, pseudovia_data_in};
     wire [15:0] ascDataOut_full = {asc_data_in, asc_data_in};
     // ROM $4957EB49 indexes BoxFlag with ID[2:0] and adds 6 for Gestalt.
-    // Index 1 gives P600 (45), 6 gives IIvi (44). Reserve 5 for IIvx (48).
-    wire [15:0] boxIDDataOut = cpuAddrRegLo[0] ? (machine_p600 ? 16'h2011 : 16'h2016)
-                                               : 16'hA55A;
+    // Index 1 gives P600 (45), 5 gives IIvx (48), 6 gives IIvi (44).
+    wire [15:0] boxIDLow = machine[1] ? 16'h2015 : machine[0] ? 16'h2011 : 16'h2016;
+    wire [15:0] boxIDDataOut = cpuAddrRegLo[0] ? boxIDLow : 16'hA55A;
 
     assign cpuDataOut = selectIWM ? swimDataOut :
                         selectVIA ? viaDataOut_full :
