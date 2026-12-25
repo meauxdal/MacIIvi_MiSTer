@@ -34,7 +34,7 @@ Dec 23: the loop is removed in RTL. The wait state now reads `pmmu_rd_carry`, a 
 ## 2. Trace model detection and bring up the 68882
 
 - The box ID is `$A55A2015`. `verilator/tb_model_id.sv` checks all three models against the [stock ROM's table](VASP_RETARGET.md#machine-variants-one-board-one-rom-three-personalities): Gestalt 44, 45 and 48. Use [MAME maciivx](https://github.com/mamedev/mame/blob/master/src/mame/apple/maciivx.cpp) as a reference for the IIvx address map and ROM probe.
-- The FPU is the SE/30's 68882 (`rtl/fpu`, unmodified from MacIIci_MiSTer 6c2aaaf, GPL-2.0-or-later), on the CPU's own pins inside `rtl/cpu/mc68030_iivi.sv`. Bender's was tried first (46a04c2) and replaced because it is slow. Register to register, from one command to the next with an `FNOP` between, in CPU clocks on `verilator/fpu_bench`:
+- The FPU is the SE/30's 68882 (`rtl/fpu`, from MacIIci_MiSTer 6c2aaaf, GPL-2.0-or-later, with the two changes below), on the CPU's own pins inside `rtl/cpu/mc68030_iivi.sv`. Bender's was tried first (46a04c2) and replaced because it is slow. Register to register, from one command to the next with an `FNOP` between, in CPU clocks on `verilator/fpu_bench`:
 
 | Instruction | SE/30's 68882 | Mac II's 68881 (Kitrinx) | Bender's 68882 |
 |---|---:|---:|---:|
@@ -47,8 +47,11 @@ Dec 23: the loop is removed in RTL. The wait state now reads `pmmu_rd_carry`, a 
 | FETOX | 530 | 542 | 11,002 |
 | FLOGN | 552 | 576 | 11,974 |
 
-- `verilator/fpu_bench/run.sh` runs 49 FPU checks through our adapter on a 32-bit port, a 16-bit port, and with interrupts whose handler saves, uses and restores the FPU. The checks come from the IIfx and were corrected to the MC68881/68882 User's Manual where they expected Bender's FPU.
+- `verilator/fpu_bench/run.sh` runs 52 FPU checks, the last of them the stock ROM's own FPU test at `$40847D32`, through our adapter on a 32-bit port, a 16-bit port, and with interrupts whose handler saves, uses and restores the FPU. The checks come from the IIfx and were corrected to the MC68881/68882 User's Manual where they expected Bender's FPU.
 - Bender's CPU restarts an FPU instruction that an interrupt lands on while the FPU says busy. The 68030 should stack a mid-instruction frame and go back to polling (User's Manual, 6.2.5). Restarted, an `FADD` ran two or three times and gave a wrong sum. The IIfx has the same fault. The wrapper clears Interrupts Allowed in the busy reply, so interrupts wait for the instruction to end: a few hundred clocks, or up to 31,000 (1 ms) for an `FREM` of extreme operands. The proper fix is a format $9 frame in the CPU's microcode.
+- The ROM's power-on FPU test (`$8D` in its table) logs a failure in PRAM and boots on, so a failing FPU shows no symptom. It found two faults in the SE/30's FPU, both fixed in `se30_fpu.v` and probably worth taking back to the other cores:
+  - An `FSAVE` right behind an `FREM` saved it as not started. The ROM resets the FPU, restores that frame and expects the answer, so a real 68882 must have it under way. Now an instruction waiting for the idle APU starts before the save is latched. One queued behind a running instruction still waits, as exception handling needs.
+  - `FMOVE` from the control registers did not report a pending exception. The manual (7.4.2.5) lists only arithmetic, store and conditional instructions, but the ROM expects it of `FMOVE.L FPSR,D1`. Worse, if a register move was held behind the trapping instruction, moves of the control registers hung for ever.
 - Timing is the open question. The FPU runs on `clk_mem` with an enable every second edge, so its datapath has 30.8 ns and the rest of it 15.4 ns. The IIci gives them 40 and 20 ns. If it does not close, clock it from `clk_sys` instead: half speed, still about ten times faster than Bender's at a multiply.
 
 ## 3. Model and fit the 32 KiB motherboard cache

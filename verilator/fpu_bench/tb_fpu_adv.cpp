@@ -424,7 +424,8 @@ int main(int argc, char **argv) {
 		tb.check("FDIV_zero_vec50", ok && tb.ram_read32(MAILBOX_EXC) == 50);
 	}
 
-	// 6. Large-exp-delta FREM.X (exp_delta = 28668) un-preempted & preempted by FSAVE/FRESTORE
+	// 6. Large-exp-delta FREM.X (exp_delta = 28668) un-preempted & preempted by FSAVE/FRESTORE,
+	//    with the registers reset in between, as the IIvx's ROM does at $40847FA4
 	for (int preempt = 0; preempt <= 2; preempt++) {
 		std::vector<uint16_t> p;
 		// Write operand A at DATA_BASE+0x00 and operand B at DATA_BASE+0x10
@@ -456,12 +457,8 @@ int main(int argc, char **argv) {
 				for (int n = 0; n < 60; n++) p.push_back(0x4E71); // NOP: enter fmod_fast_q loop
 			}
 			emit_fsave_predec(p, 2);
-			p.push_back(0xF222); p.push_back(0xE0FF); // FMOVEM.X FP0-FP7, -(A2)
-			p.push_back(0xF222); p.push_back(0xBC00); // FMOVEM.L FPCR/FPSR/FPIAR, -(A2)
 			p.push_back(0x42A2); // CLR.L -(A2)
 			emit_frestore_postinc(p, 2);
-			p.push_back(0xF21A); p.push_back(0x9C00); // and back
-			p.push_back(0xF21A); p.push_back(0xD0FF);
 			emit_frestore_postinc(p, 2);
 		}
 		emit_fmove_fp_to_mem(p, 2 /* .X */, 0, 4);
@@ -472,7 +469,7 @@ int main(int argc, char **argv) {
 		uint32_t w1 = tb.ram_read32(DATA_BASE + 0x24);
 		uint32_t w2 = tb.ram_read32(DATA_BASE + 0x28);
 		uint32_t fpsr = tb.ram_read32(DATA_BASE + 0x30);
-		bool busy_frame_ok = (preempt != 2) || ((tb.ram_read32(DATA_BASE + 0x400 - 216) >> 16) == 0x1FD4u);
+		bool busy_frame_ok = (preempt == 0) || ((tb.ram_read32(DATA_BASE + 0x400 - 216) >> 16) == 0x1FD4u);
 		static uint32_t exp_fpsr = 0;
 		if (preempt == 0) exp_fpsr = fpsr;
 		bool match = ok && busy_frame_ok && (w0 == 0x90000000u) && (w1 == 0xA0ACF842u) && (w2 == 0xFB636FFCu) &&
@@ -783,6 +780,39 @@ int main(int argc, char **argv) {
 			tb.check("TRAP_BSUN_post_RTE_no_retrap",
 			         ok && ext80_approx_eq(got, ld_to_ext80(3.14159265358979323846264338327950288L), 4));
 		}
+	}
+
+	// A move held behind a divide that traps, then a write or a read of a control register
+	for (uint16_t cmd : {0x9000 /* FMOVE.L D0, FPCR */, 0xA800 /* FMOVE.L FPSR, D0 */}) {
+		std::vector<uint16_t> p;
+		emit_moveq(p, 0, 0);
+		emit_fmove_imm_to_ctrl(p, 4 /* FPCR */, 0x00000400u); // Enable DZ
+		emit_fmovecr(p, 0x32, 0);        // FP0 = 1.0
+		emit_fmovecr(p, 0x0F, 1);        // FP1 = 0.0
+		emit_fmovecr(p, 0x33, 4);        // FP4 = 10.0
+		emit_fop_fp_fp(p, 0x20, 1, 0);   // FDIV FP1, FP0
+		emit_fop_fp_fp(p, 0x00, 4, 5);   // FMOVE FP4, FP5
+		p.push_back(0xF200); p.push_back(cmd);
+		tb.run_program(p);
+		tb.check(cmd == 0x9000 ? "TRAP_DZ_held_move_FPCR_write" : "TRAP_DZ_held_move_FPSR_read",
+		         tb.ram_read32(MAILBOX_EXC) == 50);
+	}
+
+	// 10. The FPU test in the IIvx's ROM. A1+16 says an FPU is fitted, A6 is the return address;
+	//     D6 is 0 for a pass, and D0 the step reached
+	{
+		std::vector<uint16_t> p;
+		emit_lea_abs(p, 1, DATA_BASE);
+		for (uint16_t w : {0x337C, 0x1000, 0x0010,           // MOVE.W #$1000, 16(A1)
+		                   0x4DFA, 0x0008,                   // LEA (back,PC), A6
+		                   0x4EF9, 0x4084, 0x7D32,           // JMP $40847D32
+		                   0x23C6, 0x0000, 0x2040,           // back: MOVE.L D6, DATA_BASE+$40
+		                   0x23C0, 0x0000, 0x2044})          // MOVE.L D0, DATA_BASE+$44
+			p.push_back(w);
+		bool ok = tb.run_program(p, 200000);
+		std::printf("ROM FPU test: D6 %08X, step %u\n",
+		            tb.ram_read32(DATA_BASE + 0x40), tb.ram_read32(DATA_BASE + 0x44) & 0xFFFF);
+		tb.check("ROM_FPU_test", ok && tb.ram_read32(MAILBOX_EXC) == 0 && tb.ram_read32(DATA_BASE + 0x40) == 0);
 	}
 
 	std::printf("fpu_adv: %d passed, %d failed\n", tb.pass_cnt, tb.fail_cnt);

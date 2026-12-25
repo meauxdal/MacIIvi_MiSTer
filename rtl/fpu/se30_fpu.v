@@ -453,6 +453,8 @@ module se30_fpu #(
                      : (cu_cmd[15:13] == 3'd0) ? {4'd0, D_REG}
                      : (cu_cmd[15:13] == 3'd2 && (cu_cmd[12:10] == 3'd1 || cu_cmd[12:10] == 3'd5 ||
                                                   cu_cmd[12:10] == 3'd2)) ? {4'd0, D_MEM} : 8'd0;
+  // a save or restore access: the hand-off waits, and keeps the time it has spent
+  wire ho_wait = cs && (a[4:1] == 4'b0010 || a[4:1] == 4'b0011);
   // the MPU may go: no hold, or a packed source's hold spent (or its
   // instruction ended), or FMOVECR ended
   wire hold_ok = !hold_on || (hold_end ? (apu_idle && !hv) : (apu_idle || hold_t >= P_HOLD));
@@ -818,10 +820,9 @@ module se30_fpu #(
       // the hand-off: the CU's instruction to the idle APU, unless an exception is pending, a save is
       // awaited or a frame moves; a held move effect is applied first
       if (cu_v && apu_idle && !pend && !sv_req && !sv_on && !rs_on && bst != B_PCW &&
-          !hv && !fpb_we && cv_rdy && cu_v_q &&
-          !(cs && (a[4:1] == 4'b0010 || a[4:1] == 4'b0011))) begin
-        if (ce && ho_el != 8'hFF) ho_el <= ho_el + 8'd1;
-        if (ho_el >= ho_need) begin
+          !hv && !fpb_we && cv_rdy && cu_v_q) begin
+        if (ce && !ho_wait && ho_el != 8'hFF) ho_el <= ho_el + 8'd1;
+        if (ho_el >= ho_need && !ho_wait) begin
           if (cu_cmd[15:13] != 3'd0 || cv_srcok)
             start_apu_f(cu_cmd[15:13] == 3'd0, cu_cmd, cv_src);
           else
@@ -920,8 +921,10 @@ module se30_fpu #(
                 B_IDLE:  rdata[31:16] = pend_rep ? take_prim : (apu_idle ? 16'h0802 : 16'h0900);
                 B_CMD:
                   // a pending exception first (the APU's instruction has
-                  // ended with it; any held in the CU waits behind it)
-                  if (apu_idle && pend && !(c_opclass[2])) begin
+                  // ended with it; any held in the CU waits behind it).  Moves of the control registers
+                  // report it too: the IIvx's ROM expects it of FMOVE FPSR,D1 ($40848070), and with a
+                  // move's effect held they would wait here for ever
+                  if (apu_idle && pend && c_opclass[2:1] != 2'b11) begin
                     rdata[31:16] = {8'h1C, pend_vec};
                     take_prim <= {8'h1C, pend_vec}; take_fline <= 1'b0;
                     pend_rep <= 1'b1; bst <= B_TAKE;
@@ -1084,6 +1087,10 @@ module se30_fpu #(
               dead <= 1'b0;
               if (!used)
                 rdata[31:16] = 16'h0038;                          // reset phase: null
+              else if (cu_v && apu_idle && !pend && !sv_req && !f_initial)
+                // the idle APU's next instruction starts before the save is latched: the IIvx's
+                // ROM saves right after an FREM, and wants the frame of one under way
+                rdata[31:16] = 16'h0138;
               else if (!(apu_idle || (apu_susp && !apu_go)) || mi != 2'd0 ||
                        (cu_v && !(cv_rdy && cu_v_q))) begin      // (or a CU move in, a conversion)
                 rdata[31:16] = 16'h0138;                          // come again

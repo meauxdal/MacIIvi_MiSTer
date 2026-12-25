@@ -73,7 +73,17 @@ module fpu_adv_top (
 		handler[20] = 16'h4e73;                          // rte
 	end
 
-	wire [31:0] word = (addr[31:16] == 16'd1) ?
+	// The Mac's ROM, for its own FPU test
+	reg [31:0] rom [0:262143];
+	integer file;
+	initial begin
+		file = $fopen("releases/boot0.rom", "rb");
+		if (file == 0 || $fread(rom, file) != 1048576) $fatal(1, "releases/boot0.rom?");
+		$fclose(file);
+	end
+
+	wire [31:0] word = (addr[31:20] == 12'h408) ? rom[addr[19:2]] :
+		(addr[31:16] == 16'd1) ?
 			{handler[{addr[5:2], 1'b0}], handler[{addr[5:2], 1'b1}]} :
 `ifdef NMI
 		(addr == 32'h7c) ? 32'h00010000 :

@@ -1,5 +1,7 @@
-# The SE/30's 68882, unmodified from MacIIci_MiSTer rtl/fpu at 6c2aaaf
-# (GPL-2.0-or-later). Only the IIvx instantiates it.
+# The SE/30's 68882 from MacIIci_MiSTer rtl/fpu at 6c2aaaf (GPL-2.0-or-later).
+# Two changes, in se30_fpu.v: an FSAVE lets a waiting instruction start first if
+# the APU is idle, and moves of the control registers report a pending exception.
+# Only the IIvx instantiates it.
 set_global_assignment -name VERILOG_FILE [file join $::quartus(qip_path) se30_fpu.v ]
 set_global_assignment -name VERILOG_FILE [file join $::quartus(qip_path) se30_fpu_apu.v ]
 set_global_assignment -name VERILOG_FILE [file join $::quartus(qip_path) se30_fpu_unpack.v ]
