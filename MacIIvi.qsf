@@ -68,8 +68,9 @@ set_global_assignment -name SEED 5
 # Disable YC / Composite output to save some resources
 #set_global_assignment -name VERILOG_MACRO "MISTER_DISABLE_YC=1"
 
-# Bender's 68030 (rtl/cpu). Comment out to build the TG68K one. The Performa 600
-# runs at 16 MHz with it, and it needs the 8*24's VRAM in SDRAM.
+# Bender's 68030 (rtl/cpu). Comment out to build the TG68K one. The model option's
+# Performa 600 runs at 16 MHz with it; MacPerforma600.qpf runs at 32. It needs the
+# 8*24's VRAM in SDRAM.
 set_global_assignment -name VERILOG_MACRO "IIVI_MC68030=1"
 
 # Disable ALSA audio output to save some resources

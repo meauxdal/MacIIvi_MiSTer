@@ -3,7 +3,7 @@
 #   verilator/top_bench/build.sh <build dir> [old] [irq] [verilator options]
 # Then, from the repo root:
 #   <build dir>/Vtb_top +frames=600 +shot=100 +out=<dir> [+fill=<seed>] [+rom=<file>]
-# old builds the TG68K CPU. +fill starts the SDRAM with random data.
+# old builds the TG68K CPU. +define+IIVI_CPU32=1 builds the Performa 600. +fill starts the SDRAM with random data.
 set -eu
 dir=$(realpath -m "$1"); shift
 cd "$(dirname "$0")/../.."

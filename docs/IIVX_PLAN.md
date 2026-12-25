@@ -4,6 +4,8 @@ Target a third model in the MacIIvi core using the shared stock `boot0.rom` and 
 
 ## 1. Qualify the shared 32 MHz path
 
+**Since 2026-12-25** `MacPerforma600.qpf` runs Bender's 68030 at 32.5 MHz, through an adapter in `rtl/cpu/mc68030_iivi.sv` that repeats each bus cycle on the board's 16 MHz bus. The IIvx can start from it. The rest of this section is about the older TG68K CPU, which the model option in `MacIIvi.qpf` still uses for 32 MHz when `IIVI_MC68030` is off.
+
 - In `rtl/tg68k/tg68k.v`, the Performa 600 enable can advance off-bus work on both phi phases. In `MacIIvi.sdc`, the kernel's two-cycle exception assumes phi1 spacing, so a normal timing report does not cover the Performa 600. Set `time_performa_600` to 1 there to time both models. Run targeted single-cycle TimeQuest reports on the existing fit and check which failing paths can launch and capture on consecutive enabled edges. Narrow exceptions to paths with proven spacing and close timing on paths that can run every cycle. A ROM trace can confirm reachability and behavior. TimeQuest must confirm timing.
 - Check that the faster CPU keeps the existing bus cadence, including DTACK and BERR, PMMU walks, cache fills, SDRAM slots and peripheral clocks. The core currently uses a 32.5 MHz system clock with divided enables. Record that deviation from stock and assess the clock changes needed for closer timing separately.
 - Reuse `verilator/check_models.sh` for the short IIvi and Performa 600 ROM comparison. The existing frame-11 baseline covers early ROM execution. A later board boot to Finder is a separate check.

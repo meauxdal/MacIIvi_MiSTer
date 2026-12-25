@@ -5,15 +5,25 @@
 // up to four bytes, on din32, dout32 and be. Everything else is a 16-bit port
 // on din, dout, uds_n and lds_n, as the TG68K wrapper had it.
 //
-// clk_cpu is half of clk, from the same PLL with its rising edges on clk's.
-// The CPU's bus states change on every clk edge: AS falls and rises, and DTACK
-// is sampled, on clk_cpu's falling edge, and read data is taken two clk edges
-// after DTACK. phi1 and phi2 must alternate with phi2 high in the clk period
-// that ends on clk_cpu's falling edge. phi2_due says when that is.
+// The CPU wants two clocks from one PLL, clk_cpu and clk_bus at twice its rate,
+// rising together. Its bus states change on every clk_bus edge: AS falls and
+// rises, and DTACK is sampled, on clk_cpu's falling edge, and read data is
+// taken one clk_cpu after DTACK. clk is the board's 32.5 MHz.
+//
+// FAST=0, the IIvi: 16.25 and 32.5 MHz, so clk_bus is clk and the CPU's pins
+// are the board's. phi1 and phi2 must alternate with phi2 high in the clk
+// period that ends on clk_cpu's falling edge. phi2_due says when that is.
+//
+// FAST=1, the Performa 600: 32.5 and 65 MHz, so clk_cpu is clk. The board's
+// bus still runs at 16 MHz, as VASP's does, so an adapter runs each cycle
+// again in the board's time and holds the CPU until it is done.
 
-module mc68030_iivi (
+module mc68030_iivi #(
+	parameter FAST = 0
+) (
 	input  wire        clk,
 	input  wire        clk_cpu,
+	input  wire        clk_bus,
 	input  wire        reset,
 	input  wire        phi1,
 	input  wire        phi2,
@@ -57,14 +67,18 @@ module mc68030_iivi (
 	// ------------------------------------------------------------------
 	// Clock phase
 	// ------------------------------------------------------------------
-	logic cpu_tog, cpu_tog_d;
-	initial begin
-		cpu_tog   = 1'b0;
-		cpu_tog_d = 1'b0;
-	end
-	always @(posedge clk_cpu) cpu_tog   <= ~cpu_tog;
-	always @(posedge clk)     cpu_tog_d <= cpu_tog;
-	assign phi2_due = (cpu_tog != cpu_tog_d);
+	generate if (FAST) begin : g_phase
+		assign phi2_due = phi2;   // any phase will do
+	end else begin : g_phase
+		logic cpu_tog, cpu_tog_d;
+		initial begin
+			cpu_tog   = 1'b0;
+			cpu_tog_d = 1'b0;
+		end
+		always @(posedge clk_cpu) cpu_tog   <= ~cpu_tog;
+		always @(posedge clk)     cpu_tog_d <= cpu_tog;
+		assign phi2_due = (cpu_tog != cpu_tog_d);
+	end endgenerate
 
 	logic       reset_q;
 	logic [2:0] ipl_q;
@@ -80,19 +94,27 @@ module mc68030_iivi (
 	// ------------------------------------------------------------------
 	// CPU
 	// ------------------------------------------------------------------
-	wire [31:0] cpu_do;
+	// The CPU's own pins
+	wire [31:0] cpu_a, cpu_do;
+	wire  [2:0] cpu_fc;
+	wire  [1:0] cpu_siz;
+	wire        cpu_rw_n, cpu_as_n, ocs_n, reset_oe;
+	wire [31:0] cpu_di;
+	wire        cpu_dsack0_n, cpu_dsack1_n, cpu_berr_n, cpu_avec_n, cpu_ciin_n;
+	wire        cpu_space = (cpu_fc == 3'b111);
+	wire        cpu_iack  = cpu_space && (cpu_a[19:16] == 4'hF);
+
+	// The board's bus
 	wire  [1:0] siz;
-	wire        cpu_as_n, ocs_n, reset_oe;
-	wire        cpu_space = (fc == 3'b111);
-	wire        iack      = cpu_space && (addr[19:16] == 4'hF);
+	wire [31:0] board_do;
+	wire        iack = (fc == 3'b111) && (addr[19:16] == 4'hF);
 	wire        ready;
 
 	// Nothing on the board answers CPU space, apart from interrupt
 	// acknowledges. Those cycles end in a bus error here and never reach the
 	// board, whose decoder ignores FC: the ROM's probes and FPU accesses would
 	// otherwise land in RAM at $2xxxx.
-	wire        no_device = cpu_space && !iack;
-	assign as_n = cpu_as_n | no_device;
+	wire        no_device = cpu_space && !cpu_iack;
 
 `ifdef IIVI_POST_TRACE
 	wire        trace_exc, trace_dispatch, trace_we;
@@ -105,15 +127,15 @@ module mc68030_iivi (
 `endif
 		.CPU_MODEL  (2)
 	) cpu (
-		.clk_80       (clk),
+		.clk_80       (clk_bus),
 		.clk_40       (clk_cpu),
 		.ce           (1'b1),
 		.reset_n_i    (~reset_q),
 		.reset_n_oe   (reset_oe),
-		.a            (addr),
-		.fc           (fc),
-		.siz          (siz),
-		.rw           (rw_n),
+		.a            (cpu_a),
+		.fc           (cpu_fc),
+		.siz          (cpu_siz),
+		.rw           (cpu_rw_n),
 		.rmc_n        (),
 		.as_n         (cpu_as_n),
 		.ds_n         (),
@@ -125,14 +147,14 @@ module mc68030_iivi (
 		.bus_oe       (),
 		.d_o          (cpu_do),
 		.d_oe         (),
-		.d_i          (wide ? din32 : {din, din}),
-		.dsack0_n     (~(ready && wide)),   // DSACK1 alone: a 16-bit port
-		.dsack1_n     (~ready),
+		.d_i          (cpu_di),
+		.dsack0_n     (cpu_dsack0_n),      // DSACK1 alone: a 16-bit port
+		.dsack1_n     (cpu_dsack1_n),
 		.sterm_n      (1'b1),
-		.berr_n       (~(berr || (no_device && !cpu_as_n))),
+		.berr_n       (cpu_berr_n),
 		.halt_n       (1'b1),
-		.avec_n       (~(iack && !cpu_as_n)),
-		.ciin_n       (cacheable),
+		.avec_n       (cpu_avec_n),
+		.ciin_n       (cpu_ciin_n),
 		.cback_n      (1'b1),
 		.br_n         (1'b1),
 		.bg_n         (),
@@ -167,14 +189,135 @@ module mc68030_iivi (
 	);
 
 	// ------------------------------------------------------------------
+	// CPU pins to board bus
+	// ------------------------------------------------------------------
+	generate if (FAST) begin : g_bus
+		// OCS marks an operand's first bus cycle, one clk_bus before AS.
+		logic long_c;
+		initial long_c = 1'b0;
+		always @(posedge clk_bus) if (!ocs_n) long_c <= (cpu_siz == 2'b00);
+
+		// The board's cycle, timed as the 16 MHz CPU's: AS falls on phi2, the
+		// answer is sampled on each phi2 after that, and AS rises one phi2 after
+		// the answer. The address is out before AS when there is time.
+		logic [31:0] a_q, do_q;
+		logic  [2:0] fc_q;
+		logic  [1:0] siz_q;
+		logic        rw_q, as_q, long_q;
+		logic        old, ending, ack_next;   // old: this CPU cycle has been run
+		// The answer to the CPU, held until its AS rises.
+		logic        ack_q, wide_q, berr_q, avec_q, cache_q;
+		logic [15:0] din_q;
+		wire         request = !cpu_as_n && !old;
+		initial begin
+			{a_q, do_q}                      = 64'd0;
+			{fc_q, siz_q}                    = 5'd0;
+			{rw_q, as_q}                     = 2'b11;
+			{long_q, old, ending, ack_next}  = 4'd0;
+			{ack_q, wide_q}                  = 2'd0;
+			{berr_q, avec_q, cache_q}        = 3'd0;
+			din_q                            = 16'd0;
+		end
+
+		always @(posedge clk) begin
+			// one clk after a 16-bit port's answer, when its data is good
+			ack_next <= 1'b0;
+			if (ack_next) ack_q <= 1'b1;
+			if (ending) din_q <= din;
+
+			if (as_q) begin
+				if (request && no_device) begin
+					berr_q <= 1'b1;
+					old    <= 1'b1;
+				end else if (request) begin
+					a_q    <= cpu_a;
+					fc_q   <= cpu_fc;
+					siz_q  <= cpu_siz;
+					rw_q   <= cpu_rw_n;
+					do_q   <= cpu_do;
+					long_q <= long_c;
+					if (phi2) begin
+						as_q <= 1'b0;
+						old  <= 1'b1;
+					end
+				end
+			end else if (phi2) begin
+				if (ending) begin
+					as_q   <= 1'b1;
+					ending <= 1'b0;
+				end else if (berr || ready || iack) begin
+					ending  <= 1'b1;
+					berr_q  <= berr;
+					avec_q  <= iack && !berr;
+					wide_q  <= wide;
+					cache_q <= cacheable;
+					if (!berr && !iack) begin
+						if (wide) ack_q    <= 1'b1;
+						else      ack_next <= 1'b1;
+					end
+				end
+			end
+
+			if (cpu_as_n) begin
+				old    <= 1'b0;
+				ack_q  <= 1'b0;
+				berr_q <= 1'b0;
+				avec_q <= 1'b0;
+			end
+			if (reset) begin
+				as_q     <= 1'b1;
+				ending   <= 1'b0;
+				ack_next <= 1'b0;
+				ack_q    <= 1'b0;
+				berr_q   <= 1'b0;
+				avec_q   <= 1'b0;
+				old      <= 1'b0;
+			end
+		end
+
+		assign addr         = a_q;
+		assign fc           = fc_q;
+		assign siz          = siz_q;
+		assign rw_n         = rw_q;
+		assign as_n         = as_q;
+		assign board_do     = do_q;
+		assign longword     = long_q;
+		assign cpu_di       = wide_q ? din32 : {din_q, din_q};
+		assign cpu_dsack0_n = ~(ack_q && wide_q);
+		assign cpu_dsack1_n = ~ack_q;
+		assign cpu_berr_n   = ~berr_q;
+		assign cpu_avec_n   = ~avec_q;
+		assign cpu_ciin_n   = cache_q;
+	end else begin : g_bus
+		// OCS marks an operand's first bus cycle, one clk before AS.
+		logic long_q;
+		initial long_q = 1'b0;
+		always @(posedge clk) if (!ocs_n) long_q <= (cpu_siz == 2'b00);
+
+		assign addr         = cpu_a;
+		assign fc           = cpu_fc;
+		assign siz          = cpu_siz;
+		assign rw_n         = cpu_rw_n;
+		assign as_n         = cpu_as_n | no_device;
+		assign board_do     = cpu_do;
+		assign longword     = long_q;
+		assign cpu_di       = wide ? din32 : {din, din};
+		assign cpu_dsack0_n = ~(ready && wide);
+		assign cpu_dsack1_n = ~ready;
+		assign cpu_berr_n   = ~(berr || (no_device && !cpu_as_n));
+		assign cpu_avec_n   = ~(cpu_iack && !cpu_as_n);
+		assign cpu_ciin_n   = cacheable;
+	end endgenerate
+
+	// ------------------------------------------------------------------
 	// Strobes and data
 	// ------------------------------------------------------------------
 	// Write strobes go out with AS, ahead of the CPU's DS: sdram.v takes the
 	// byte enables early in the slot. The data is already on the pins.
 	assign uds_n    = as_n | addr[0];
 	assign lds_n    = as_n | (~addr[0] & (siz == 2'b01));
-	assign dout     = cpu_do[31:16];
-	assign dout32   = cpu_do;
+	assign dout     = board_do[31:16];
+	assign dout32   = board_do;
 	assign reset_n  = ~reset_oe;
 
 	// The first byte is at addr[1:0]; siz counts the rest (0 means four).
@@ -183,12 +326,6 @@ module mc68030_iivi (
 	assign be[2] = (addr[1:0] <= 2'd1) && (last_byte >= 3'd1);
 	assign be[1] = (addr[1:0] <= 2'd2) && (last_byte >= 3'd2);
 	assign be[0] = (last_byte >= 3'd3);
-
-	// OCS marks an operand's first bus cycle, one clk before AS.
-	logic long_q;
-	initial long_q = 1'b0;
-	always @(posedge clk) if (!ocs_n) long_q <= (siz == 2'b00);
-	assign longword = long_q;
 
 	// ------------------------------------------------------------------
 	// E clock and VMA, one E count every four clk

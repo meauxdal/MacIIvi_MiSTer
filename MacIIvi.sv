@@ -86,7 +86,9 @@ module emu
 		"SC1,IMGVHDHDA,SCSI disk (ID 1);",
 		"SC4,ISOTO*CUEBINCHD,CD-ROM (ID 3);",
 		"-;",
-`ifdef IIVI_MC68030   // this CPU has no 32 MHz mode yet
+`ifdef IIVI_CPU32      // MacPerforma600.qpf
+		"-Performa 600 (32 MHz);",
+`elsif IIVI_MC68030   // 16 MHz here; MacPerforma600.qpf runs at 32
 		"O1,Model,Mac IIvi (16 MHz),Performa 600 (16 MHz);",
 `else
 		"O1,Model,Mac IIvi (16 MHz),Performa 600 (32 MHz);",
@@ -285,7 +287,11 @@ module emu
 
 	// Model selects the box ID and CPU speed. The bus stays at 16 MHz.
 	wire [2:0] status_mem     = cfg[4:2];
+`ifdef IIVI_CPU32
+	wire       status_machine = 1'b1;       // always a Performa 600
+`else
 	wire       status_machine = cfg[1];     // 0 = IIvi 16MHz, 1 = P600 32MHz
+`endif
 
 	// hps_io block-device buses (all VDNUM devices)
 	wire [31:0] sd_lba[VDNUM];
@@ -1527,10 +1533,21 @@ module emu
 	assign cpu_walk_cycle = 1'b0;   // table walks are ordinary bus cycles
 	assign cpu_fill_cycle = 1'b0;
 
-	// Bender's 68030 (rtl/cpu/mc68030) on clk_cpu, half of clk_sys.
+	// Bender's 68030 (rtl/cpu/mc68030). The IIvi runs it on clk_cpu, half of
+	// clk_sys; the Performa 600 runs it on clk_sys.
+`ifdef IIVI_CPU32
+	mc68030_iivi #(.FAST(1)) cpu030 (
+`else
 	mc68030_iivi cpu030 (
+`endif
 		.clk        ( clk_sys ),
+`ifdef IIVI_CPU32
+		.clk_cpu    ( clk_sys ),
+		.clk_bus    ( clk_mem ),
+`else
 		.clk_cpu    ( clk_cpu ),
+		.clk_bus    ( clk_sys ),
+`endif
 		.reset      ( !_cpuReset ),
 		.phi1       ( cpu_en_p ),
 		.phi2       ( cpu_en_n ),
