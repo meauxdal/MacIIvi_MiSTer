@@ -1,6 +1,5 @@
-// The IIvx's CPU, FPU and bus adapter for tb_fpu_adv.cpp, which is
-// MacIIfx_MiSTer's tb/unit/fpu_adv test at a93be9e, unmodified. The board here
-// is 64 KB of RAM on a 16 MHz bus with a varying number of wait states.
+// The IIvx's CPU, FPU and bus adapter for tb_fpu_adv.cpp. The board here is
+// 64 KB of RAM on a 16 MHz bus with a varying number of wait states.
 //   NARROW  a 16-bit port instead of a 32-bit one
 //   NMI     level 7 interrupts at swept times. The handler saves the FPU, uses
 //           it and restores it.

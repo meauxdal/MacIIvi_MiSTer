@@ -1,3 +1,8 @@
+// FPU checks from MacIIfx_MiSTer tb/unit/fpu_adv (a93be9e), changed where they
+// expected Bender's FPU instead of a 68882: the null frame's size byte is
+// undefined, exceptions are reported by the next FPU instruction, and a trap
+// handler must set EXC PEND in the saved frame or the exception comes back
+// (MC68881/68882 User's Manual, 5.2.2, 6.4).
 #include <verilated.h>
 #include "Vfpu_adv_top.h"
 
@@ -311,9 +316,9 @@ int main(int argc, char **argv) {
 		emit_lea_abs(p, 0, DATA_BASE + 0x80);
 		emit_fsave_an(p, 0);          // Should be Null ($0000) again
 		bool ok = tb.run_program(p);
-		tb.check("FSAVE_null_before_op", ok && (tb.ram_read32(DATA_BASE) >> 16) == 0x0000);
+		tb.check("FSAVE_null_before_op", ok && (tb.ram_read32(DATA_BASE) >> 24) == 0);
 		tb.check("FSAVE_68882_idle_0x38", ok && (tb.ram_read32(DATA_BASE + 0x40) & 0x00FF0000u) == 0x00380000u);
-		tb.check("FSAVE_null_after_frestore", ok && (tb.ram_read32(DATA_BASE + 0x80) >> 16) == 0x0000);
+		tb.check("FSAVE_null_after_frestore", ok && (tb.ram_read32(DATA_BASE + 0x80) >> 24) == 0);
 	}
 	{
 		// Invalid FRESTORE format word -> Vector 14
@@ -414,6 +419,7 @@ int main(int argc, char **argv) {
 		emit_fmovecr(p, 0x32, 0); // FP0 = 1.0
 		emit_fmovecr(p, 0x0F, 1); // FP1 = 0.0
 		emit_fop_fp_fp(p, 0x20, 1, 0); // FDIV FP1, FP0 -> DZ trap
+		p.push_back(0xF280); p.push_back(0x0000); // FNOP reports it
 		bool ok = tb.run_program(p);
 		tb.check("FDIV_zero_vec50", ok && tb.ram_read32(MAILBOX_EXC) == 50);
 	}
@@ -450,8 +456,12 @@ int main(int argc, char **argv) {
 				for (int n = 0; n < 60; n++) p.push_back(0x4E71); // NOP: enter fmod_fast_q loop
 			}
 			emit_fsave_predec(p, 2);
+			p.push_back(0xF222); p.push_back(0xE0FF); // FMOVEM.X FP0-FP7, -(A2)
+			p.push_back(0xF222); p.push_back(0xBC00); // FMOVEM.L FPCR/FPSR/FPIAR, -(A2)
 			p.push_back(0x42A2); // CLR.L -(A2)
 			emit_frestore_postinc(p, 2);
+			p.push_back(0xF21A); p.push_back(0x9C00); // and back
+			p.push_back(0xF21A); p.push_back(0xD0FF);
 			emit_frestore_postinc(p, 2);
 		}
 		emit_fmove_fp_to_mem(p, 2 /* .X */, 0, 4);
@@ -462,7 +472,7 @@ int main(int argc, char **argv) {
 		uint32_t w1 = tb.ram_read32(DATA_BASE + 0x24);
 		uint32_t w2 = tb.ram_read32(DATA_BASE + 0x28);
 		uint32_t fpsr = tb.ram_read32(DATA_BASE + 0x30);
-		bool busy_frame_ok = (preempt == 0) || ((tb.ram_read32(DATA_BASE + 0x400 - 216) >> 16) == 0x1FD4u);
+		bool busy_frame_ok = (preempt != 2) || ((tb.ram_read32(DATA_BASE + 0x400 - 216) >> 16) == 0x1FD4u);
 		static uint32_t exp_fpsr = 0;
 		if (preempt == 0) exp_fpsr = fpsr;
 		bool match = ok && busy_frame_ok && (w0 == 0x90000000u) && (w1 == 0xA0ACF842u) && (w2 == 0xFB636FFCu) &&
@@ -687,15 +697,33 @@ int main(int argc, char **argv) {
 			v.push_back(static_cast<uint16_t>(addr & 0xFFFF));
 		};
 
-		// Case A: Mid-instruction DZ trap (Vector 50) -> FSAVE -(SP) first must save $1F38 (IDLE), FRESTORE, clear FPSR/FPCR, RTE
-		{
+		auto emit_set_exc_pend = [](std::vector<uint16_t> &v) {
+			for (uint16_t w : {0x4280,                   // CLR.L D0
+			                   0x102F, 0x0001,           // MOVE.B 1(SP), D0
+			                   0x08F7, 0x0003, 0x0000})  // BSET #3, (SP,D0.W)
+				v.push_back(w);
+		};
+
+		// Case A: DZ trap (Vector 50) -> FSAVE -(SP) must save $1F38 (IDLE), FRESTORE, clear FPSR/FPCR, RTE.
+		// Then setting EXC PEND only the third time: until then the same exception must come back
+		for (bool once : {true, false}) {
 			std::vector<uint16_t> h50;
 			emit_fsave_predec(h50, 7);                   // FSAVE -(SP)
 			emit_movew_sp_absl(h50, DATA_BASE + 0x00);   // Record saved format word
 			emit_addql1_absl(h50, DATA_BASE + 0x04);     // Increment trap counter
+			if (!once) {
+				for (uint16_t w : {0x0CB9, 0x0000, 0x0003})  // CMPI.L #3, trap counter
+					h50.push_back(w);
+				h50.push_back((DATA_BASE + 0x04) >> 16);
+				h50.push_back((DATA_BASE + 0x04) & 0xFFFF);
+				h50.push_back(0x6D0C);                       // BLT.S past setting EXC PEND
+			}
+			emit_set_exc_pend(h50);
 			emit_frestore_postinc(h50, 7);               // FRESTORE (SP)+
-			emit_fmove_imm_to_ctrl(h50, 2 /* FPSR */, 0);
-			emit_fmove_imm_to_ctrl(h50, 4 /* FPCR */, 0);
+			if (once) {
+				emit_fmove_imm_to_ctrl(h50, 2 /* FPSR */, 0);
+				emit_fmove_imm_to_ctrl(h50, 4 /* FPCR */, 0);
+			}
 			h50.push_back(0x4E73);                       // RTE
 
 			std::vector<uint16_t> p;
@@ -713,6 +741,11 @@ int main(int argc, char **argv) {
 			uint16_t fsave_fmt = static_cast<uint16_t>(tb.ram_read32(DATA_BASE + 0x00) >> 16);
 			uint32_t traps = tb.ram_read32(DATA_BASE + 0x04);
 			Ext80 got = tb.ram_read_ext96(DATA_BASE + 0x20);
+			if (!once) {
+				tb.check("TRAP_DZ_until_EXC_PEND",
+				         ok && traps == 3 && ext80_approx_eq(got, ld_to_ext80(11.0L), 4));
+				continue;
+			}
 			tb.check("TRAP_DZ_FSAVE_idle_1F38",
 			         ok && tb.ram_read32(MAILBOX_EXC) == 0 && fsave_fmt == 0x1F38u && traps == 1);
 			tb.check("TRAP_DZ_post_RTE_fpu_ok",
@@ -725,6 +758,7 @@ int main(int argc, char **argv) {
 			emit_fsave_predec(h48, 7);                   // FSAVE -(SP)
 			emit_movew_sp_absl(h48, DATA_BASE + 0x00);   // Record saved format word
 			emit_addql1_absl(h48, DATA_BASE + 0x04);     // Increment trap counter
+			emit_set_exc_pend(h48);
 			emit_frestore_postinc(h48, 7);               // FRESTORE (SP)+
 			emit_fmove_imm_to_ctrl(h48, 4 /* FPCR */, 0); // Clear BSUN before RTE re-executes FBGT
 			h48.push_back(0x4E73);                       // RTE
@@ -748,52 +782,6 @@ int main(int argc, char **argv) {
 			         ok && tb.ram_read32(MAILBOX_EXC) == 0 && h_fmt == 0x1F38u && p_fmt == 0x1F38u && traps == 1);
 			tb.check("TRAP_BSUN_post_RTE_no_retrap",
 			         ok && ext80_approx_eq(got, ld_to_ext80(3.14159265358979323846264338327950288L), 4));
-		}
-
-		// Case C: Direct RTE without any FPU op inside trap handler (DZ Vec 50 & BSUN Vec 48), followed by another FPU op
-		{
-			std::vector<uint16_t> h50;
-			emit_addql1_absl(h50, DATA_BASE + 0x04);
-			h50.push_back(0x4E73);                       // Direct RTE (Format $9 resumes u_cp_poll -> reads CIR_RESPONSE)
-
-			std::vector<uint16_t> p;
-			emit_fmove_imm_to_ctrl(p, 4 /* FPCR */, 0x00000400u); // Enable DZ
-			emit_fmovecr(p, 0x32, 0);                    // FP0 = 1.0
-			emit_fmovecr(p, 0x0F, 1);                    // FP1 = 0.0
-			emit_fop_fp_fp(p, 0x20, 1, 0);               // FDIV -> Vec 50
-			emit_fmove_imm_to_ctrl(p, 4 /* FPCR */, 0);
-			emit_fmovecr(p, 0x32, 2);                    // FP2 = 1.0
-			emit_fop_fp_fp(p, 0x22, 2, 2);               // FADD FP2, FP2 -> 2.0
-			emit_lea_abs(p, 0, DATA_BASE + 0x20);
-			emit_fmove_fp_to_mem(p, 2 /* .X */, 2, 0);
-
-			bool ok = tb.run_program(p, 50000, {{50, h50}});
-			uint32_t traps = tb.ram_read32(DATA_BASE + 0x04);
-			Ext80 got = tb.ram_read_ext96(DATA_BASE + 0x20);
-			tb.check("TRAP_DZ_direct_RTE_fpu_ok",
-			         ok && tb.ram_read32(MAILBOX_EXC) == 0 && traps == 1 &&
-			         ext80_approx_eq(got, ld_to_ext80(2.0L), 4));
-		}
-		{
-			std::vector<uint16_t> h48;
-			emit_addql1_absl(h48, DATA_BASE + 0x04);
-			h48.push_back(0x58AF); h48.push_back(0x0002); // ADDQ.L #4, 2(SP) (skip 4-byte FBGT.W)
-			h48.push_back(0x4E73);                       // Direct RTE without any FPU op
-
-			std::vector<uint16_t> p;
-			emit_fmove_imm_to_ctrl(p, 4 /* FPCR */, 0x00008000u); // Enable BSUN
-			p.push_back(0xF23C); p.push_back(0x4400); p.push_back(0x7FC0); p.push_back(0x0000); // QNaN
-			p.push_back(0xF292); p.push_back(0x0004);    // FBGT.W +4 -> Vec 48
-			emit_fmovecr(p, 0x0C, 1);                    // FP1 = e
-			emit_lea_abs(p, 0, DATA_BASE + 0x20);
-			emit_fmove_fp_to_mem(p, 2 /* .X */, 1, 0);
-
-			bool ok = tb.run_program(p, 50000, {{48, h48}});
-			uint32_t traps = tb.ram_read32(DATA_BASE + 0x04);
-			Ext80 got = tb.ram_read_ext96(DATA_BASE + 0x20);
-			tb.check("TRAP_BSUN_direct_RTE_fpu_ok",
-			         ok && tb.ram_read32(MAILBOX_EXC) == 0 && traps == 1 &&
-			         ext80_approx_eq(got, ld_to_ext80(2.71828182845904523536028747135266250L), 4));
 		}
 	}
 

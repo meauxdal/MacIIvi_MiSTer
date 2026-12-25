@@ -64,6 +64,27 @@ if {[get_collection_size $cpu_new] > 0} {
 }
 
 # ----------------------------------------------------------------------------
+# The IIvx's 68882 (rtl/fpu): two clk_mem periods for its datapath.
+# ----------------------------------------------------------------------------
+# As in MacIIci.sdc. The FPU clock is every second clk_mem edge and its
+# datapath registers change only there. The microcode address and the ROMs that
+# take it also change on the edge between, so they keep one period.
+set fpu_apu  [get_keepers -nowarn {*|se30_fpu_apu:apu|*}]
+if {[get_collection_size $fpu_apu] > 0} {
+	set fpu_urom  [get_keepers -nowarn {*|se30_fpu_apu:apu|altsyncram:urom_rtl_0|*}]
+	set fpu_entry [get_keepers -nowarn {*|se30_fpu_apu:apu|altsyncram:entry_rtl_0|*}]
+	if {[get_collection_size $fpu_urom] == 0 || [get_collection_size $fpu_entry] == 0} {
+		post_message -type error "MacIIvi.sdc: FPU microcode ROMs not found; no FPU exceptions applied"
+	} else {
+		set fpu_data [remove_from_collection $fpu_apu $fpu_urom]
+		set fpu_data [remove_from_collection $fpu_data $fpu_entry]
+		set fpu_data [remove_from_collection $fpu_data [get_keepers -nowarn {*|se30_fpu_apu:apu|ua[*] *|se30_fpu_apu:apu|abort_l}]]
+		set_multicycle_path -setup -end 2 -from $fpu_data -to $fpu_data
+		set_multicycle_path -hold  -end 1 -from $fpu_data -to $fpu_data
+	}
+}
+
+# ----------------------------------------------------------------------------
 # Peripheral (VPA) read-data register — SCSI read-path fit-stabilization.
 # ----------------------------------------------------------------------------
 # periph_din_reg (MacIIvi.sv) captures the peripheral read mux (dataControllerDataOut)

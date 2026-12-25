@@ -18,8 +18,13 @@
 // bus still runs at 16 MHz, as VASP's does, so an adapter runs each cycle
 // again in the board's time and holds the CPU until it is done.
 //
-// FPU=1, the IIvx: Bender's 68882 as coprocessor 1, on the CPU's own pins and
-// clocks. Its cycles never reach the board.
+// FPU=1, the IIvx: the SE/30's 68882 as coprocessor 1, on the CPU's own pins
+// and at its clock. Its cycles never reach the board.
+
+// MacIIvx.qpf has no room for the overlay that MacIIvi.qsf turns on.
+`ifdef IIVI_NO_POST_TRACE
+`undef IIVI_POST_TRACE
+`endif
 
 module mc68030_iivi #(
 	parameter FAST = 0,
@@ -201,23 +206,45 @@ module mc68030_iivi #(
 	wire [31:0] fpu_di;
 	wire        fpu_dsack0_n, fpu_dsack1_n;
 	generate if (FPU) begin : g_fpu
-		logic fpu_reset;
-		initial fpu_reset = 1'b1;
-		always @(posedge clk_cpu) fpu_reset <= reset | reset_oe;
-		mc68882_top fpu (
-			.clk_80       (clk_bus),
-			.clk_40       (clk_cpu),
-			.reset        (fpu_reset),
-			.fpu_cs       (cpu_fpu && !cpu_as_n),
-			.cpu_as_n     (cpu_as_n),
-			.cpu_ds_n     (cpu_ds_n),
-			.cpu_rw       (cpu_rw_n),
-			.cpu_siz      (cpu_siz),
-			.cpu_addr     (cpu_a[4:0]),
-			.cpu_wdata    (cpu_do),
-			.fpu_rdata    (fpu_di),
-			.fpu_dsack0_n (fpu_dsack0_n),
-			.fpu_dsack1_n (fpu_dsack1_n)
+		// The FPU's clock edge is the clk_bus edge with fpu_ce high, the one
+		// that is also clk_cpu's.
+		logic fpu_reset, tog, tog_d, fpu_ce;
+		initial begin
+			fpu_reset = 1'b1;
+			{tog, tog_d, fpu_ce} = 3'b000;
+		end
+		always @(posedge clk_cpu) begin
+			fpu_reset <= reset | reset_oe;
+			tog       <= ~tog;
+		end
+		always @(posedge clk_bus) begin
+			tog_d  <= tog;
+			fpu_ce <= (tog != tog_d);
+		end
+		se30_fpu #(
+			.UROM_HEX  ("rtl/fpu/ucode/ucode.urom.hex"),
+			.NROM_HEX  ("rtl/fpu/ucode/ucode.nrom.hex"),
+			.ENTRY_HEX ("rtl/fpu/ucode/ucode.entry.hex"),
+			.KROM_HEX  ("rtl/fpu/ucode/ucode.krom.hex"),
+			.NSEL_HEX  ("rtl/fpu/ucode/ucode.nsel.hex"),
+			.CVT_HEX   ("rtl/fpu/ucode/ucode.cvt.hex"),
+			.CVSEL_HEX ("rtl/fpu/ucode/ucode.cvsel.hex"),
+			.TADJ_HEX  ("rtl/fpu/ucode/ucode.tadj.hex")
+		) fpu (
+			.clk        (clk_bus),
+			.ce         (fpu_ce),
+			.reset      (fpu_reset),
+			.cs         (cpu_fpu && !cpu_as_n && !cpu_ds_n),
+			.rw         (cpu_rw_n),
+			.a          (cpu_a[4:0]),
+			.din        (cpu_do),
+			.dout       (fpu_di),
+			.dsack_n    ({fpu_dsack1_n, fpu_dsack0_n}),
+			.dbg_exop   (),
+			.dbg_clocks (),
+			.dbg_err    (),
+			.dbg_state  (),
+			.dbg_busy   ()
 		);
 	end else begin : g_fpu
 		assign fpu_di       = 32'd0;

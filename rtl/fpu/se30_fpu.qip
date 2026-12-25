@@ -1,0 +1,8 @@
+# The SE/30's 68882, unmodified from MacIIci_MiSTer rtl/fpu at 6c2aaaf
+# (GPL-2.0-or-later). Only the IIvx instantiates it.
+set_global_assignment -name VERILOG_FILE [file join $::quartus(qip_path) se30_fpu.v ]
+set_global_assignment -name VERILOG_FILE [file join $::quartus(qip_path) se30_fpu_apu.v ]
+set_global_assignment -name VERILOG_FILE [file join $::quartus(qip_path) se30_fpu_unpack.v ]
+set_global_assignment -name VERILOG_FILE [file join $::quartus(qip_path) se30_fpu_cond.v ]
+set_global_assignment -name SEARCH_PATH  [file join $::quartus(qip_path) . ]
+set_global_assignment -name SEARCH_PATH  [file join $::quartus(qip_path) ucode ]

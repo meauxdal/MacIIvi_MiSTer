@@ -20,6 +20,11 @@
 //  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 //============================================================================
 
+// MacIIvx.qpf has no room for the overlay that MacIIvi.qsf turns on.
+`ifdef IIVI_NO_POST_TRACE
+`undef IIVI_POST_TRACE
+`endif
+
 module emu
 (
 	`include "sys/emu_ports.vh"
@@ -1540,7 +1545,7 @@ module emu
 
 	// Bender's 68030 (rtl/cpu/mc68030). The IIvi runs it on clk_cpu, half of
 	// clk_sys; the Performa 600 and the IIvx run it on clk_sys. The IIvx adds
-	// Bender's 68882 (rtl/fpu/mc68882).
+	// the SE/30's 68882 (rtl/fpu).
 `ifdef IIVI_IIVX
 	mc68030_iivi #(.FAST(1), .FPU(1)) cpu030 (
 `elsif IIVI_CPU32

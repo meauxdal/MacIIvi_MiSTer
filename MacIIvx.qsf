@@ -3,6 +3,8 @@
 source MacIIvi.qsf
 set_global_assignment -name VERILOG_MACRO "IIVI_CPU32=1"
 set_global_assignment -name VERILOG_MACRO "IIVI_IIVX=1"
+set_global_assignment -name VERILOG_MACRO "IIVI_NO_POST_TRACE=1"
 
-# As in MacIIfx.qsf: the rest of the core is optimized for speed.
-set_instance_assignment -name OPTIMIZATION_TECHNIQUE BALANCED -to "emu:emu|mc68030_iivi:cpu030|mc68882_top:g_fpu.fpu"
+# The FPU leaves little room. SCSI, the Egret, serial and sound all run on
+# clk_sys with time to spare, so build them for size.
+set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|dataController_top:dataController"

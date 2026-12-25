@@ -34,28 +34,29 @@ Dec 23: the loop is removed in RTL. The wait state now reads `pmmu_rd_carry`, a 
 ## 2. Trace model detection and bring up the 68882
 
 - The box ID is `$A55A2015`. `verilator/tb_model_id.sv` checks all three models against the [stock ROM's table](VASP_RETARGET.md#machine-variants-one-board-one-rom-three-personalities): Gestalt 44, 45 and 48. Use [MAME maciivx](https://github.com/mamedev/mame/blob/master/src/mame/apple/maciivx.cpp) as a reference for the IIvx address map and ROM probe.
-- The FPU is Bender's 68882 (`rtl/fpu/mc68882`, unmodified from MacIIfx_MiSTer a93be9e, GPL-3.0-or-later), on the CPU's own pins inside `rtl/cpu/mc68030_iivi.sv`. `verilator/fpu_bench/run.sh` runs the IIfx's FPU test through our adapter on a 32-bit port, a 16-bit port, and with interrupts whose handler saves, uses and restores the FPU. All 50 checks pass in each.
-- Bender's CPU restarts an FPU instruction that an interrupt lands on while the FPU says busy. The 68030 should stack a mid-instruction frame and go back to polling (MC68881/68882 User's Manual, 6.2.5). Restarted, an `FADD` ran two or three times and gave a wrong sum. The IIfx has the same fault. The wrapper clears Interrupts Allowed in the busy reply, so interrupts wait for the instruction to end. The proper fix is a format $9 frame in the CPU's microcode.
-- **The FPU is slow.** Register to register, from one command to the next with an `FNOP` between, in CPU clocks on `verilator/fpu_bench`. The other two sit in the same socket, clocked at the CPU's rate:
+- The FPU is the SE/30's 68882 (`rtl/fpu`, unmodified from MacIIci_MiSTer 6c2aaaf, GPL-2.0-or-later), on the CPU's own pins inside `rtl/cpu/mc68030_iivi.sv`. Bender's was tried first (46a04c2) and replaced because it is slow. Register to register, from one command to the next with an `FNOP` between, in CPU clocks on `verilator/fpu_bench`:
 
-| Instruction | Bender's 68882 | Mac II's 68881 (Kitrinx) | SE/30's 68882 |
+| Instruction | SE/30's 68882 | Mac II's 68881 (Kitrinx) | Bender's 68882 |
 |---|---:|---:|---:|
-| FMOVE | 174 | 60 | 62 |
-| FADD | 246 | 86 | 84 |
-| FMUL | 2,134 | 100 | 98 |
-| FDIV | 3,356 | 134 | 136 |
-| FSQRT | 4,374 | 130 | 134 |
-| FSINCOS | 10,672 | 458 | 480 |
-| FETOX | 11,002 | 542 | 530 |
-| FLOGN | 11,974 | 576 | 552 |
+| FMOVE | 62 | 60 | 174 |
+| FADD | 84 | 86 | 246 |
+| FMUL | 98 | 100 | 2,134 |
+| FDIV | 136 | 134 | 3,356 |
+| FSQRT | 134 | 130 | 4,374 |
+| FSINCOS | 480 | 458 | 10,672 |
+| FETOX | 530 | 542 | 11,002 |
+| FLOGN | 552 | 576 | 11,974 |
 
-  An interrupt can wait as long as the instruction runs: 17,118 clocks (0.5 ms) for `FSINCOS` of 10.
-- Choosing another FPU: the SE/30's (`rtl/fpu/se30_fpu*.v`) takes 5,460 to 6,390 ALMs and its datapath is timed for the IIci's 25 MHz, not 32. The Mac II's (`rtl/m68881`, MIT) takes 3,979 ALMs and no block RAM, runs at 16 MHz there, and saves 68881 frames, so software would not see a 68882. In this socket the IIfx's test passes 42 of 50 on the SE/30's and 39 on the Mac II's, mostly in its FSAVE and trap checks. Those are not explained yet: some expect Bender's frames.
+- `verilator/fpu_bench/run.sh` runs 49 FPU checks through our adapter on a 32-bit port, a 16-bit port, and with interrupts whose handler saves, uses and restores the FPU. The checks come from the IIfx and were corrected to the MC68881/68882 User's Manual where they expected Bender's FPU.
+- Bender's CPU restarts an FPU instruction that an interrupt lands on while the FPU says busy. The 68030 should stack a mid-instruction frame and go back to polling (User's Manual, 6.2.5). Restarted, an `FADD` ran two or three times and gave a wrong sum. The IIfx has the same fault. The wrapper clears Interrupts Allowed in the busy reply, so interrupts wait for the instruction to end: a few hundred clocks, or up to 31,000 (1 ms) for an `FREM` of extreme operands. The proper fix is a format $9 frame in the CPU's microcode.
+- Timing is the open question. The FPU runs on `clk_mem` with an enable every second edge, so its datapath has 30.8 ns and the rest of it 15.4 ns. The IIci gives them 40 and 20 ns. If it does not close, clock it from `clk_sys` instead: half speed, still about ten times faster than Bender's at a multiply.
 
 ## 3. Model and fit the 32 KiB motherboard cache
 
 - Use Apple and board evidence to establish address coverage, cache inhibit, fill and write policy, and reset behavior. Apple documents three CPU cycles for a ROM hit and eight for a miss, write-through RAM with eight-cycle writes, and no burst transfers or snooping. Implement this at the physical memory interface and verify interaction with the 68030's existing L1 caches and PMMU. Test RAM and ROM hits, conflicts, byte and word writes, overlay/reset, and cache-inhibited accesses to I/O and VRAM. Measure L2 cycle counts with L1 disabled and validate with L1 enabled. [Apple Developer Note, Chapter 1](https://leopard-adc.pepas.com/documentation/Hardware/Developer_Notes/Macintosh_CPUs-68K_Desktop/Mac_IIvx.pdf)
-- The Performa 600 (2026-12-25, timing met) uses 35,316 of 41,910 ALMs and 258 of 553 M10Ks, 488 ALMs of it the POST trace overlay. Bender's figures for the 68882 are 3,143 ALMs and 81 M10Ks. Thirty-two KiB of data takes at least 26 M10Ks before tags; the IIfx's 32 KB cache takes 36. CD audio, about 3,000 ALMs, is the largest optional block.
+- Fit estimate for the IIvx without the cache, about 39,500 of 41,910 ALMs (94 %): the Performa 600's 35,316 (2026-12-25, timing met), less 488 for the trace overlay and 1,220 for the CD tables moved from logic to 12 M10Ks, plus 5,863 for the FPU in the IIci's fit. `MacIIvx.qsf` also builds `dataController_top` for area, which should bring it down further. Block RAM is not short: 258 of 553 M10Ks in the Performa 600.
+- The cache's 32 KiB of data takes at least 26 M10Ks before tags; the IIfx's takes 36.
+- CD audio cannot simply be left out for room: its engine also serves the disc's table of contents.
 
 ## 4. Validate
 
