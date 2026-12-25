@@ -72,7 +72,13 @@ module emu
 	localparam CONF_STR = {
 		// UART token: 57600/115200 for MidiLink+PPP, plus MIDI (31250); the
 		// MIDI mode gates the user-port MIDI-in merge below.
+`ifdef IIVI_IIVX       // MacIIvx.qpf
+		"MacIIvx;UART57600:115200,MIDI;",
+`elsif IIVI_CPU32      // MacPerforma600.qpf
+		"MacPerforma600;UART57600:115200,MIDI;",
+`else
 		"MacIIvi;UART57600:115200,MIDI;",
+`endif
 `ifdef IIVI_WRITABLE_FLOPPY
 `ifdef IIVI_NO_MOOF
 		"S6,DSKIM*DC*,Floppy;",

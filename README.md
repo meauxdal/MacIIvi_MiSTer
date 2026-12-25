@@ -43,10 +43,9 @@ does this core.
 ## Usage
 
 1. Copy the `*.rbf` to the root of your MiSTer SD card.
-2. Copy the three [ROM files](#rom) from [releases](releases) to `games/MacIIvi`.
-3. Place a bootable SCSI hard-disk image (`.vhd` / `.img` / `.hda`) in the `MacIIvi` folder.
-4. Optional: put files to share with the Mac in `games/MacIIvi/shared` — see
-   [File transfer](#file-transfer-bluescsi-toolbox).
+2. Copy the three [ROM files](#rom) from [releases](releases) to the folder named after your RBF: `games/MacIIvi`, `games/MacPerforma600` or `games/MacIIvx`. Each keeps its own settings, PRAM and mounted disks.
+3. Place a bootable SCSI hard-disk image (`.vhd` / `.img` / `.hda`) in the same folder.
+4. Optional: put files to share with the Mac in a `shared` folder there. See [File transfer](#file-transfer-bluescsi-toolbox).
 
 Open the on-screen display with **F12** to mount images and change options.
 
@@ -241,7 +240,7 @@ and the real-time clock — is backed by a persistent NVRAM image:
   reload via the "Mount PRAM" slot in the OSD.
 - **Clear:** "Reset PRAM & Core" clears PRAM and resets the machine (a fresh, default PRAM).
 
-A default PRAM image is included as `releases/MacIIvi.nvr`.
+A default PRAM image is included as `releases/MacIIvi.nvr`. For the Performa 600 and IIvx, copy it to their own folders.
 
 ## Memory
 
