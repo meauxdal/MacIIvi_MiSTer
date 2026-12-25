@@ -6,7 +6,8 @@ if {$::quartus(nameofexecutable) eq "quartus_fit"} {
         set hdmi_target [expr {[get_clock_info -period $hdmi_out_clk] - 0.300}]
         # line end wraps the horizontal counter and enables the vertical
         # ones, frame end wraps those, horizontal accumulator feeds the
-        # interpolation direction
+        # interpolation direction, polyphase sums leave the DSPs to be added
+        # and clamped
         foreach {hdmi_src hdmi_dst} {
             {ascal:ascal|o_hcpt[*]}
             {ascal:ascal|o_hcpt[*] ascal:ascal|o_vcpt_pre3[*] ascal:ascal|o_vcpt_pre2[*] ascal:ascal|o_vcpt_pre[*] ascal:ascal|o_vcpt[*]}
@@ -14,6 +15,10 @@ if {$::quartus(nameofexecutable) eq "quartus_fit"} {
             {ascal:ascal|o_vcpt_pre3[*] ascal:ascal|o_sync ascal:ascal|o_bibu}
             {ascal:ascal|o_hacc[*]}
             {ascal:ascal|o_dir[*]}
+            {ascal:ascal|o_h_poly_t.*}
+            {ascal:ascal|o_h_poly_pix.*}
+            {ascal:ascal|o_v_poly_t.*}
+            {ascal:ascal|o_v_poly_pix.*}
         } {
             set_max_delay -from [get_registers $hdmi_src] -to [get_registers $hdmi_dst] $hdmi_target
         }
