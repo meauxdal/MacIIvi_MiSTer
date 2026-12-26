@@ -1,6 +1,7 @@
 # Mac IIvx: the MacIIvi core with its 68030 at 32.5 MHz, a 68882 and the IIvx
 # box ID. The board's bus stays at 16 MHz. The 32 KB cache is not built yet.
 source MacIIvi.qsf
+set_global_assignment -name TOP_LEVEL_ENTITY sys_top
 set_global_assignment -name VERILOG_MACRO "IIVI_CPU32=1"
 set_global_assignment -name VERILOG_MACRO "IIVI_IIVX=1"
 set_global_assignment -name VERILOG_MACRO "IIVI_NO_POST_TRACE=1"
@@ -8,3 +9,5 @@ set_global_assignment -name VERILOG_MACRO "IIVI_NO_POST_TRACE=1"
 # The FPU leaves little room. SCSI, the Egret, serial and sound all run on
 # clk_sys with time to spare, so build them for size.
 set_instance_assignment -name OPTIMIZATION_TECHNIQUE AREA -to "emu:emu|dataController_top:dataController"
+
+set_instance_assignment -name PARTITION_HIERARCHY root_partition -to | -section_id Top
