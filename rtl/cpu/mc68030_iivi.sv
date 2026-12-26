@@ -21,7 +21,7 @@
 // FPU=1, the IIvx: the SE/30's 68882 as coprocessor 1, on the CPU's own pins
 // and at its clock. Its cycles never reach the board.
 
-// MacIIvx.qpf has no room for the overlay that MacIIvi.qsf turns on.
+// MacIIvx.qpf has no room for the overlay that MacIIvi.qsf can turn on.
 `ifdef IIVI_NO_POST_TRACE
 `undef IIVI_POST_TRACE
 `endif

@@ -20,7 +20,7 @@
 //  51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 //============================================================================
 
-// MacIIvx.qpf has no room for the overlay that MacIIvi.qsf turns on.
+// MacIIvx.qpf has no room for the overlay that MacIIvi.qsf can turn on.
 `ifdef IIVI_NO_POST_TRACE
 `undef IIVI_POST_TRACE
 `endif
