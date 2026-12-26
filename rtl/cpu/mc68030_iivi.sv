@@ -28,7 +28,8 @@
 
 module mc68030_iivi #(
 	parameter FAST = 0,
-	parameter FPU  = 0
+	parameter FPU  = 0,
+	parameter L2   = 0
 ) (
 	input  wire        clk,
 	input  wire        clk_cpu,
@@ -54,6 +55,8 @@ module mc68030_iivi #(
 	input  wire        dtack_n,
 	input  wire        berr,
 	input  wire        cacheable,  // the addressed device may be cached
+	input  wire        overlay,
+	input  wire [26:0] ram_size_bytes,
 	input  wire  [2:0] ipl,
 	output wire        reset_n,    // low while a RESET instruction runs
 
@@ -107,7 +110,7 @@ module mc68030_iivi #(
 	wire [31:0] cpu_a, cpu_do;
 	wire  [2:0] cpu_fc;
 	wire  [1:0] cpu_siz;
-	wire        cpu_rw_n, cpu_as_n, cpu_ds_n, ocs_n, reset_oe;
+	wire        cpu_rw_n, cpu_as_n, cpu_ds_n, ocs_n, reset_oe, cpu_ciout_n;
 	wire [31:0] cpu_di;
 	wire        cpu_dsack0_n, cpu_dsack1_n, cpu_berr_n, cpu_avec_n, cpu_ciin_n;
 	wire        cpu_space = (cpu_fc == 3'b111);
@@ -154,7 +157,7 @@ module mc68030_iivi #(
 		.dben_n       (),
 		.ecs_n        (),
 		.ocs_n        (ocs_n),
-		.ciout_n      (),
+		.ciout_n      (cpu_ciout_n),
 		.cbreq_n      (),
 		.bus_oe       (),
 		.d_o          (cpu_do),
@@ -283,7 +286,42 @@ module mc68030_iivi #(
 		// The answer to the CPU, held until its AS rises.
 		logic        ack_q, wide_q, berr_q, avec_q, cache_q;
 		logic [15:0] din_q;
-		wire         request = !cpu_as_n && !old && !cpu_fpu;
+		wire         l2_hit;
+		wire [31:0]  l2_data;
+		wire         wide_ack;
+		wire         request = !cpu_as_n && !old && !cpu_fpu && !l2_hit;
+
+		if (L2) begin : g_l2
+			logic [2:0] age = 0;
+			logic       complete = 0;
+			wire        raw_hit;
+			wire        board_complete = !as_q && phi2 && !ending && ready && !berr && wide;
+
+			always @(posedge clk) begin
+				// The read latch may update on the same edge as the ACK.
+				// The cache takes din32 on the following falling edge.
+				complete <= board_complete;
+				if (reset || cpu_as_n) age <= 0;
+				else if (age != 6) age <= age + 1'b1;
+			end
+
+			iivx_cache cache (
+				.clk(clk), .reset(reset || reset_oe),
+				.as_n(cpu_as_n), .addr(cpu_a), .fc(cpu_fc),
+				.read_cycle(cpu_rw_n), .ciout_n(cpu_ciout_n),
+				.overlay(overlay), .ram_size_bytes(ram_size_bytes),
+				.hit(raw_hit), .data(l2_data),
+				.board_complete(complete), .board_rdata(din32),
+				.board_wdata(do_q), .board_be(be)
+			);
+			assign l2_hit = raw_hit && !old;
+			// DSACK at age 6 gives an eight-clock CPU cycle.
+			assign wide_ack = ack_q && age == 6;
+		end else begin : g_no_l2
+			assign l2_hit = 1'b0;
+			assign l2_data = 32'd0;
+			assign wide_ack = ack_q;
+		end
 		initial begin
 			{a_q, do_q}                      = 64'd0;
 			{fc_q, siz_q}                    = 5'd0;
@@ -357,12 +395,12 @@ module mc68030_iivi #(
 		assign as_n         = as_q;
 		assign board_do     = do_q;
 		assign longword     = long_q;
-		assign bus_di       = wide_q ? din32 : {din_q, din_q};
-		assign bus_dsack0_n = ~(ack_q && wide_q);
-		assign bus_dsack1_n = ~ack_q;
+		assign bus_di       = l2_hit ? l2_data : wide_q ? din32 : {din_q, din_q};
+		assign bus_dsack0_n = ~(l2_hit || (wide_ack && wide_q));
+		assign bus_dsack1_n = ~(l2_hit || (wide_q ? wide_ack : ack_q));
 		assign cpu_berr_n   = ~berr_q;
 		assign cpu_avec_n   = ~avec_q;
-		assign cpu_ciin_n   = cache_q;
+		assign cpu_ciin_n   = l2_hit || cache_q;
 	end else begin : g_bus
 		// OCS marks an operand's first bus cycle, one clk before AS.
 		logic long_q;

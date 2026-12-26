@@ -8,7 +8,7 @@
 set -eu
 dir=$(realpath -m "$1"); shift
 cd "$(dirname "$0")/../.."
-cpu="+define+IIVI_MC68030=1 $(ls rtl/cpu/mc68030/*.sv | grep -v _pkg) rtl/cpu/mc68030_top_trace.sv rtl/cpu/mc68030_iivi.sv $(ls rtl/fpu/*.v)"
+cpu="+define+IIVI_MC68030=1 $(ls rtl/cpu/mc68030/*.sv | grep -v _pkg) rtl/cpu/mc68030_top_trace.sv rtl/cpu/mc68030_iivi.sv rtl/cpu/iivx_cache.sv $(ls rtl/fpu/*.v)"
 if [ "${1:-}" = old ]; then
 	shift
 	cpu="rtl/tg68k/TG68KdotC_Kernel.v rtl/tg68k/TG68K_Cache_030.v rtl/tg68k/tg68k.v"

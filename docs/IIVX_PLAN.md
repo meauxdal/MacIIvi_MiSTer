@@ -1,6 +1,6 @@
 # Macintosh IIvx implementation plan
 
-The IIvx is its own project, `MacIIvx.qpf`, on the MacIIvi core with the shared stock `boot0.rom` and VASP peripherals. It takes the Performa 600's clocks (`IIVI_CPU32`) and adds the 68882 and its box ID (`IIVI_IIVX`). The cache is still to do. It has not been built in Quartus. A stock IIvx has a 31.3344 MHz 68030 and MC68882, a 15.6672 MHz VASP clock, and a 32 KiB motherboard cache. System software should report Gestalt machine type 48. The IIvi and Performa 600 should report 44 and 45, respectively. [Apple Developer Note, Chapters 1 and 2](https://leopard-adc.pepas.com/documentation/Hardware/Developer_Notes/Macintosh_CPUs-68K_Desktop/Mac_IIvx.pdf)
+The IIvx is its own project, `MacIIvx.qpf`, with the shared stock `boot0.rom` and VASP peripherals. It uses the Performa 600's clocks (`IIVI_CPU32`) and adds the 68882, 32 KiB motherboard cache and IIvx box ID (`IIVI_IIVX`). A stock IIvx has a 31.3344 MHz 68030 and MC68882 and a 15.6672 MHz VASP clock. System software should report Gestalt machine type 48. The IIvi and Performa 600 should report 44 and 45, respectively. [Apple Developer Note, Chapters 1 and 2](https://leopard-adc.pepas.com/documentation/Hardware/Developer_Notes/Macintosh_CPUs-68K_Desktop/Mac_IIvx.pdf)
 
 ## 1. Qualify the shared 32 MHz path
 
@@ -56,10 +56,10 @@ Dec 23: the loop is removed in RTL. The wait state now reads `pmmu_rd_carry`, a 
 
 ## 3. Model and fit the 32 KiB motherboard cache
 
-- Use Apple and board evidence to establish address coverage, cache inhibit, fill and write policy, and reset behavior. Apple documents three CPU cycles for a ROM hit and eight for a miss, write-through RAM with eight-cycle writes, and no burst transfers or snooping. Implement this at the physical memory interface and verify interaction with the 68030's existing L1 caches and PMMU. Test RAM and ROM hits, conflicts, byte and word writes, overlay/reset, and cache-inhibited accesses to I/O and VRAM. Measure L2 cycle counts with L1 disabled and validate with L1 enabled. [Apple Developer Note, Chapter 1](https://leopard-adc.pepas.com/documentation/Hardware/Developer_Notes/Macintosh_CPUs-68K_Desktop/Mac_IIvx.pdf)
-- Fit estimate for the IIvx without the cache, about 39,500 of 41,910 ALMs (94 %): the Performa 600's 35,316 (2026-12-25, timing met), less 488 for the trace overlay and 1,220 for the CD tables moved from logic to 12 M10Ks, plus 5,863 for the FPU in the IIci's fit. `MacIIvx.qsf` also builds `dataController_top` for area, which should bring it down further. Block RAM is not short: 258 of 553 M10Ks in the Performa 600.
-- The cache's 32 KiB of data takes at least 26 M10Ks before tags; the IIfx's takes 36.
-- CD audio cannot simply be left out for room: its engine also serves the disc's table of contents.
+- Apple documents a direct-mapped 32 KB cache, three CPU clocks for a RAM or ROM hit, eight for a miss or RAM write, and no burst or snooping. [Developer Note, Chapter 1](https://leopard-adc.pepas.com/documentation/Hardware/Developer_Notes/Macintosh_CPUs-68K_Desktop/Mac_IIvx.pdf#page=19) · [Apple Tech Info Library](https://savagetaylor.com/TIL/KB010781.html)
+- `rtl/cpu/iivx_cache.sv` is enabled in the IIvx adapter. It models one physical longword per entry, read allocation, masked write-through without write allocation, and invalidation of a resident word on an inhibited RAM write. CIOUT, the boot overlay, and addresses outside physical RAM and ROM bypass the cache. Reset clears tags while the board path remains usable. These fill and write-miss details are implementation choices.
+- `bash verilator/check_iivx_cache.sh /tmp/iivx-cache` runs the standalone SRAM checks and measures CPU pins with L1 disabled and enabled. Eight clocks is the uncontended minimum. The VASP memory path can add wait states.
+- The cache-free A02 fit used 39,603 ALMs and 320 M10Ks, with one HDMI path 7 ps short of the padded constraint. Full fit and board behavior with the cache remain open.
 
 ## 4. Validate
 

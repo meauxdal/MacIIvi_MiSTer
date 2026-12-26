@@ -1553,7 +1553,7 @@ module emu
 	// clk_sys; the Performa 600 and the IIvx run it on clk_sys. The IIvx adds
 	// the SE/30's 68882 (rtl/fpu).
 `ifdef IIVI_IIVX
-	mc68030_iivi #(.FAST(1), .FPU(1)) cpu030 (
+	mc68030_iivi #(.FAST(1), .FPU(1), .L2(1)) cpu030 (
 `elsif IIVI_CPU32
 	mc68030_iivi #(.FAST(1)) cpu030 (
 `else
@@ -1587,6 +1587,8 @@ module emu
 		.dtack_n    ( _cpuDTACK ),
 		.berr       ( cpu_berr ),
 		.cacheable  ( cpu_cacheable ),
+		.overlay    ( memoryOverlayOn ),
+		.ram_size_bytes ( ram_size_bytes ),
 		.ipl        ( _cpuIPL ),
 		.reset_n    ( tg68_reset_n ),
 		.E_PosClkEn ( tg68_E_falling ),

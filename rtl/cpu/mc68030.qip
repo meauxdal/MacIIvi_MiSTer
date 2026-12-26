@@ -14,4 +14,5 @@ set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) m
 set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) mc68030/mc68030_top.sv ]
 set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) mc68030_top_trace.sv ]
 set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) mc68030_iivi.sv ]
+set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) iivx_cache.sv ]
 set_global_assignment -name VERILOG_FILE       [file join $::quartus(qip_path) ../pll_iivi030.v ]
