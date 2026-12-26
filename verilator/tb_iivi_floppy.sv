@@ -15,7 +15,7 @@ module tb_iivi_floppy #(parameter ENABLE_MOOF = 1);
     reg [7:0] swim_sample;
     reg legacy_download = 0, legacy_in = 0, legacy_dc42 = 0;
     reg mounted = 0;
-    reg host_readonly = 0, floppy_lock = 0;
+    reg host_readonly = 0, floppy_write = 0, expect_sd_write = 0;
     reg [63:0] size = 0;
     wire [31:0] sd_lba;
     wire sd_rd, sd_wr, mem_req, mem_we;
@@ -25,7 +25,7 @@ module tb_iivi_floppy #(parameter ENABLE_MOOF = 1);
     wire [15:0] mem_wdata;
     wire [23:0] mem_addr;
 
-    iivi_floppy #(.ENABLE_MOOF(ENABLE_MOOF)) uut (
+    iivi_floppy #(.ENABLE_MOOF(ENABLE_MOOF), .WRITE_QUIET_BITS(4)) uut (
         .clk(clk), .fclk_en(1'b1), .media_reset_n(reset_n),
         .mac_reset_n(reset_n), .swim_reset_n(reset_n),
         .swim_sel(swim_sel), .swim_rw(swim_rw), .swim_rs(swim_rs),
@@ -36,7 +36,7 @@ module tb_iivi_floppy #(parameter ENABLE_MOOF = 1);
         .legacy_dc42(legacy_dc42), .legacy_tags(1'b0),
         .legacy_moof_bytes(23'd0), .legacy_moof_ticks(8'd0),
         .img_mounted(mounted), .img_size(size), .img_readonly(host_readonly),
-        .floppy_lock(floppy_lock),
+        .write_enable(floppy_write),
         .sd_lba(sd_lba), .sd_rd(sd_rd), .sd_wr(sd_wr), .sd_ack(sd_ack),
         .sd_buff_addr(sd_addr), .sd_buff_dout(sd_data), .sd_buff_wr(sd_buff_wr),
         .sd_buff_din(), .mem_req(mem_req), .mem_we(mem_we), .mem_addr(mem_addr),
@@ -58,7 +58,7 @@ module tb_iivi_floppy #(parameter ENABLE_MOOF = 1);
             if (mem_we) disk[mem_addr - BASE] <= mem_wdata;
             else mem_rdata <= disk[mem_addr - BASE];
         end
-        if (sd_wr) $fatal(1, "unexpected write during read test");
+        if (sd_wr && !expect_sd_write) $fatal(1, "unexpected SD write");
     end
 
     always begin : card
@@ -157,9 +157,9 @@ module tb_iivi_floppy #(parameter ENABLE_MOOF = 1);
 
         prepare_image(0);
         block_mount(409600);
-        floppy_lock = 1;
         wait (uut.trk_valid);
-        if (uut.write_ok !== 1'b1) $fatal(1, "lock changed an inserted writable disk");
+        if (uut.drive.wprot !== 1'b1 || uut.write_ok !== 1'b1)
+            $fatal(1, "default must protect the drive and leave the image writable");
         for (integer i = 0; i < WORDS; i++)
             if (disk[i] !== payload(i)) $fatal(1, "raw word %d", i);
         for (integer i = 0; i < CELLS; i++) begin
@@ -167,19 +167,54 @@ module tb_iivi_floppy #(parameter ENABLE_MOOF = 1);
             if (baseline[i] === 1'bx) $fatal(1, "raw track undefined at cell %d", i);
         end
 
+        @(negedge clk);
+        floppy_write = 1;
+        @(negedge clk);
+        if (uut.drive.wprot !== 1'b0) $fatal(1, "enable needed a remount");
+
+        // Simulate recording cells across a switch to Off.
+        force uut.trk_we = 1;
+        floppy_write = 0;
+        repeat (20) @(negedge clk);
+        if (uut.drive.wprot !== 1'b0) $fatal(1, "protection cut off recording");
+        release uut.trk_we;
+        repeat (15) @(negedge clk);
+        if (uut.drive.wprot !== 1'b0) $fatal(1, "quiet interval ended early");
+        @(negedge clk);
+        if (uut.drive.wprot !== 1'b1) $fatal(1, "disable needed a remount");
+        if (uut.decoder.write_ok !== 1'b1 || uut.encoder.moof_cancel !== 1'b0)
+            $fatal(1, "protection canceled image processing");
+
+        // A completed recording may reach the SD writer after protection applies.
+        expect_sd_write = 1;
+        force uut.cm_blk = 12'd7;
+        force uut.cm_done = 1;
+        @(negedge clk);
+        release uut.cm_done;
+        release uut.cm_blk;
+        wait (sd_wr);
+        @(negedge clk);
+        if (sd_lba !== 32'd7) $fatal(1, "wrong block %d written after disabling writes", sd_lba);
+        sd_ack = 1;
+        wait (!sd_wr);
+        @(negedge clk);
+        sd_ack = 0;
+        expect_sd_write = 0;
+
         block_mount(0);
         wait (!uut.trk_valid);
         prepare_image(1);
         block_mount(409684);
-        floppy_lock = 0;
         compare_track();
-        if (uut.write_ok !== 1'b0) $fatal(1, "unlock changed an inserted protected disk");
         for (integer i = 0; i < WORDS; i++)
             if (disk[i] !== payload(i)) $fatal(1, "DiskCopy word %d", i);
 
+        @(negedge clk);
+        floppy_write = 1;
         legacy_mount(0);
         compare_track();
-        if (uut.write_ok !== 1'b0) $fatal(1, "legacy F1 disk was writable");
+        if (uut.drive.wprot !== 1'b1 || uut.write_ok !== 1'b0)
+            $fatal(1, "legacy F1 disk was writable");
         legacy_mount(1);
         compare_track();
 
@@ -187,8 +222,10 @@ module tb_iivi_floppy #(parameter ENABLE_MOOF = 1);
         block_mount(409684);
         host_readonly = 0;
         wait (sd_rd);
-        if (uut.write_ok !== 1'b0) $fatal(1, "host read-only flag was not latched");
-        $display("PASS: raw and DC42 reads, VASP ISM select and R/W, Mark underrun, mount-time write protection");
+        @(negedge clk);
+        if (uut.drive.wprot !== 1'b1 || uut.write_ok !== 1'b0)
+            $fatal(1, "host read-only flag was not latched");
+        $display("PASS: raw and DC42 reads, VASP ISM, Mark underrun, live write protection and deferred SD write");
         $finish;
     end
 

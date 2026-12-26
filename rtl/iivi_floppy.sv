@@ -1,5 +1,6 @@
 module iivi_floppy #(
-    parameter ENABLE_MOOF = 1
+    parameter ENABLE_MOOF = 1,
+    parameter WRITE_QUIET_BITS = 24
 ) (
     input clk,
     input fclk_en,
@@ -28,7 +29,7 @@ module iivi_floppy #(
     input img_mounted,
     input [63:0] img_size,
     input img_readonly,
-    input floppy_lock,
+    input write_enable,
     output [31:0] sd_lba,
     output sd_rd,
     output sd_wr,
@@ -110,13 +111,25 @@ module iivi_floppy #(
     wire [17:0] trk_addr, moof_cells, trk_cells, arc_start, arc_end;
     wire arc_done, arc_side, arc_whole;
     wire [15:0] drive_dbg;
+    // Wait about half a second after recording. The image pipeline can still flush.
+    reg drive_write_enabled = 0;
+    reg [WRITE_QUIET_BITS-1:0] write_quiet = {WRITE_QUIET_BITS{1'b1}};
+    always @(posedge clk) begin
+        if (!media_reset_n) begin
+            drive_write_enabled <= 0;
+            write_quiet <= {WRITE_QUIET_BITS{1'b1}};
+        end else if (trk_we) write_quiet <= 0;
+        else if (!(&write_quiet)) write_quiet <= write_quiet + 1'b1;
+        else drive_write_enabled <= write_enable;
+    end
+
     assign motor = drive_dbg[15];
     se30_fdhd drive (
         .clk(clk), .c16_en(fclk_en), .reset_n(mac_reset_n), .enbl_n(enbl_n),
         .ph(ph), .sel(head_sel), .sense(sense), .disk_in(disk_in), .eject(eject),
         .cyl(cyl), .trk_cyl(trk_cyl), .trk_valid(trk_valid), .trk_addr(trk_addr),
         .trk_side(trk_side), .trk_bit(trk_bit), .moof_cells(moof_cells),
-        .moof_period(moof_period), .hd(img_hd), .wprot(!write_ok),
+        .moof_period(moof_period), .hd(img_hd), .wprot(!write_ok || !drive_write_enabled),
         .wrreq_n(wrreq_n), .wrdata(wrdata), .trk_we(trk_we), .trk_wbit(trk_wbit),
         .trk_cells(trk_cells), .arc_done(arc_done), .arc_side(arc_side),
         .arc_start(arc_start), .arc_end(arc_end), .arc_whole(arc_whole), .dbg(drive_dbg)
@@ -129,7 +142,7 @@ module iivi_floppy #(
     se30_flp_loader #(.BASE(BASE), .ENABLE_MOOF(ENABLE_MOOF)) loader (
         .clk(clk), .reset_n(media_reset_n),
         .img_mounted(block_mount), .img_size(legacy_start ? 64'd0 : img_size),
-        .img_readonly(img_readonly || floppy_lock),
+        .img_readonly(img_readonly),
         .sd_lba(rd_lba), .sd_rd(sd_rd), .sd_ack(sd_ack),
         .sd_buff_addr(sd_buff_addr), .sd_buff_dout(sd_buff_dout), .sd_buff_wr(sd_buff_wr),
         .mem_req(ld_req), .mem_addr(ld_addr), .mem_wdata(ld_data), .mem_ack(ld_ack),

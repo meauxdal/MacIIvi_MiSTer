@@ -85,7 +85,8 @@ module emu
 `else
 		"S6,DSKIM*DC*MO*,Floppy;",
 `endif
-		"OJ,Floppy Write Protect,Off,On;",
+		// Status bit 19 was the mount-time Floppy Write Protect setting.
+		"O[20],Floppy write,Off,On;",
 `else
 `ifdef IIVI_NO_MOOF
 		"F1,DSKIM*DC*,Floppy;",
@@ -93,57 +94,56 @@ module emu
 		"F1,DSKIM*DC*MO*,Floppy;",
 `endif
 `endif
-		"SC0,IMGVHDHDA,SCSI disk (ID 0);",
-		"SC1,IMGVHDHDA,SCSI disk (ID 1);",
-		"SC4,ISOTO*CUEBINCHD,CD-ROM (ID 3);",
+		"-;",
+		"SC0,IMGVHDHDA,HDD (SCSI ID 0);",
+		"SC1,IMGVHDHDA,HDD (SCSI ID 1);",
+		"SC4,ISOTO*CUEBINCHD,CD-ROM (SCSI ID 3);",
 		"-;",
 `ifdef IIVI_IIVX       // MacIIvx.qpf
-		"-Mac IIvx (32 MHz);",
+		"-Mac IIvx;",
 `elsif IIVI_CPU32      // MacPerforma600.qpf
-		"-Performa 600 (32 MHz);",
+		"-Macintosh Performa 600;",
 `elsif IIVI_MC68030   // 16 MHz here; MacPerforma600.qpf runs at 32
-		"O1,Model,Mac IIvi (16 MHz),Performa 600 (16 MHz);",
+		"O[1],Model,Mac IIvi,Performa 600;",
 `else
-		"O1,Model,Mac IIvi (16 MHz),Performa 600 (32 MHz);",
+		"O[1],Model,Mac IIvi (16 MHz),Performa 600 (32 MHz);",
 `endif
 		// menumask bit 4 = SDRAM module >=64MB. 36/48MB stay inside chip 0;
 		// 68MB (chip 1) is hidden pending a hardware fix of that path.
 		"H4O234,Memory,8 MB,20 MB;",
 		"h4O234,Memory,8 MB,20 MB,36 MB,48 MB;",
 		"-;",
-		"P2,Video;",
+		"P1,Audio & Video;",
+		"P1-;",
 		// Aspect ratio and scale only steer the scaler, so they act at once.
-		"P2OA,Monitor,640x480,512x384;",
-		"P2O78,Aspect ratio,Original,Full Screen,[ARC1],[ARC2];",
-		"P2OCD,Scale,Normal,V-Integer,Narrower HV-Integer,Wider HV-Integer;",
-
-		"P3,Audio;",
-		"P3-,MT32-pi;",
-		"P3OO,Use MT32-pi,Yes,No;",
-		"H1P3OQ,Synthesizer,Munt,FluidSynth;",
-		"h1P3-;",
-		"H2P3ORS,Munt ROM,MT-32 v1,MT-32 v2,CM-32L;",
-		"H3P3OTV,SoundFont,0,1,2,3,4,5,6,7;",
-		"h1P3-;",
+		"P1O[10],Monitor,640x480,512x384;",
+		"P1O[8:7],Aspect ratio,Original,Full Screen,[ARC1],[ARC2];",
+		"P1O[13:12],Scale,Normal,V-Integer,Narrower HV-Integer,Wider HV-Integer;",
+		"P1-;",
+		"P1O[24],Use MT32-pi,Yes,No;",
+		"H1P1O[26],Synthesizer,Munt,FluidSynth;",
+		"H2P1O[28:27],Munt ROM,MT-32 v1,MT-32 v2,CM-32L;",
+		"H3P1O[31:29],SoundFont,0,1,2,3,4,5,6,7;",
 `ifdef IIVI_MT32_LCD
-		"H1P3OMN,Show info,No,Yes,LCD-On,LCD-Auto;",
+		"H1P1O[23:22],Show info,No,Yes,LCD-On,LCD-Auto;",
 `else
-		"H1P3OMN,Show info,No,Yes;",
+		"H1P1O[23:22],Show info,No,Yes;",
 `endif
-		"h1P3-;",
+		"P2,Input;",
+		"P2-;",
+		"P2O[14],Swap Alt/Win keys,No,Yes;",
 
-		"P4,Advanced;",
-		"P4SC2,NVR,PRAM image;",
-		"P4R6,Clear PRAM and reset;",
-		"P4R5,Interrupt (NMI);",
-		"P4-;",
-		"P4OI,CD-ROM drive,Enabled,Disabled;",
-		"P4-;",
-		"P4OE,Swap Alt/Win keys,No,Yes;",
+		"P3,Advanced;",
+		"P3-;",
+		"P3SC2,NVR,PRAM image;",
+		"P3R[6],Clear PRAM and reset;",
+		"P3R[5],Interrupt (NMI);",
+		"P3-;",
+		"P3O[18],CD-ROM drive,Enabled,Disabled;",
 
-		"-;",
+		"H0-;",
 		"h0-,Changes pending;",
-		"R0,Apply and reset;",
+		"R[0],Apply and reset;",
 		"I,",
 		"MT32-pi: SoundFont #0,",
 		"MT32-pi: SoundFont #1,",
@@ -2831,7 +2831,7 @@ module emu
 		.legacy_dc42(dsk_int_dc42), .legacy_tags(dsk_int_tags),
 		.legacy_moof_bytes(dsk_int_moof_bytes), .legacy_moof_ticks(moof_ticks),
 		.img_mounted(img_mounted[VD_FLOPPY]), .img_size(img_size),
-		.img_readonly(img_readonly), .floppy_lock(status[19]),
+		.img_readonly(img_readonly), .write_enable(status[20]),
 		.sd_lba(sd_lba[VD_FLOPPY]), .sd_rd(sd_rd[VD_FLOPPY]), .sd_wr(sd_wr[VD_FLOPPY]),
 		.sd_ack(sd_ack[VD_FLOPPY]), .sd_buff_addr(sd_buff_addr[7:0]),
 		.sd_buff_dout(sd_buff_dout), .sd_buff_wr(sd_buff_wr), .sd_buff_din(sd_buff_din[VD_FLOPPY]),
