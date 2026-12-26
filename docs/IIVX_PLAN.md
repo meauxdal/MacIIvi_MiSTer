@@ -59,7 +59,7 @@ Dec 23: the loop is removed in RTL. The wait state now reads `pmmu_rd_carry`, a 
 - Apple documents a direct-mapped 32 KB cache, three CPU clocks for a RAM or ROM hit, eight for a miss or RAM write, and no burst or snooping. [Developer Note, Chapter 1](https://leopard-adc.pepas.com/documentation/Hardware/Developer_Notes/Macintosh_CPUs-68K_Desktop/Mac_IIvx.pdf#page=19) · [Apple Tech Info Library](https://savagetaylor.com/TIL/KB010781.html)
 - `rtl/cpu/iivx_cache.sv` is enabled in the IIvx adapter. It models one physical longword per entry, read allocation, masked write-through without write allocation, and invalidation of a resident word on an inhibited RAM write. CIOUT, the boot overlay, and addresses outside physical RAM and ROM bypass the cache. Reset clears tags while the board path remains usable. These fill and write-miss details are implementation choices.
 - `bash verilator/check_iivx_cache.sh /tmp/iivx-cache` runs the standalone SRAM checks and measures CPU pins with L1 disabled and enabled. Eight clocks is the uncontended minimum. The VASP memory path can add wait states.
-- The cache-free A02 fit used 39,603 ALMs and 320 M10Ks, with one HDMI path 7 ps short of the padded constraint. Full fit and board behavior with the cache remain open.
+- A03 inferred the cache in M10Ks but missed setup by 7.272 ns from the CPU's 65 MHz BIU to the cache's falling 32.5 MHz edge. The cache RAM now runs on the 65 MHz bus clock. A new fit and MiSTer boot are pending.
 
 ## 4. Validate
 

@@ -1,6 +1,6 @@
 // IIvx motherboard cache: 8192 physically tagged longwords.
 module iivx_cache (
-    input  wire        clk,              // 68030 clock
+    input  wire        clk,              // 68030 bus clock (twice CPU clock)
     input  wire        reset,
     input  wire        as_n,
     input  wire [31:0] addr,
@@ -30,13 +30,15 @@ module iivx_cache (
     reg clearing = 1'b1;
     reg [12:0] clear_index = 0;
     reg lookup_valid = 1'b0;
+    reg board_complete_d = 1'b0;
 
     (* ramstyle = "M10K, no_rw_check" *) reg [17:0] tags [0:8191];
     reg [17:0] tag_q;
     wire tag_match = lookup_valid && (tag_q == {1'b1, tag});
     assign hit = !reset && !clearing && !as_n && read_cycle && cacheable && tag_match;
 
-    wire complete = !as_n && board_complete && fc != 3'b111;
+    // The board ACK is held for two bus clocks. Commit it once.
+    wire complete = !as_n && board_complete && !board_complete_d && fc != 3'b111;
     wire fill = complete && read_cycle && cacheable;
     wire write_hit = complete && !read_cycle && ram && tag_match;
     wire invalidate = write_hit && !cacheable;
@@ -44,9 +46,9 @@ module iivx_cache (
     wire [17:0] tag_wr_data = clearing ? 18'd0 : {fill, tag};
     wire tag_we = !reset && (clearing || fill || invalidate);
 
-    // S1: the address has been stable for half a clock before AS falls.
-    // Read on this edge for a DSACK in time for the CPU's S4 sample.
-    always @(negedge clk) begin
+    // Read on the bus clock after the BIU puts out the address in S0.
+    always @(posedge clk) begin
+        board_complete_d <= !reset && board_complete;
         tag_q <= tags[tag_index];
         if (tag_we) tags[tag_index] <= tag_wr_data;
         lookup_valid <= !reset && !clearing;
@@ -65,7 +67,7 @@ module iivx_cache (
         (* ramstyle = "M10K, no_rw_check" *) reg [7:0] words [0:8191];
         reg [7:0] data_q;
         wire write_lane = write_hit && cacheable && board_be[lane];
-        always @(negedge clk) begin
+        always @(posedge clk) begin
             data_q <= words[index];
             if (!reset && !clearing && (fill || write_lane))
                 words[index] <= fill ? board_rdata[8*lane +: 8] : board_wdata[8*lane +: 8];

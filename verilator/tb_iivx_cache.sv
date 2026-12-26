@@ -1,8 +1,9 @@
 `timescale 1ns/1ps
 
 module tb_iivx_cache;
-    reg clk = 0;
-    always #5 clk = ~clk;
+    reg clk = 0, clk_bus = 0;
+    always #2.5 clk_bus = ~clk_bus;
+    always @(posedge clk_bus) clk <= ~clk;
 
     reg reset = 1, as_n = 1, read_cycle = 1, ciout_n = 1, overlay = 0;
     reg [31:0] addr = 0;
@@ -14,7 +15,7 @@ module tb_iivx_cache;
     wire [31:0] data;
 
     iivx_cache dut (
-        .clk(clk), .reset(reset), .as_n(as_n), .addr(addr), .fc(fc),
+        .clk(clk_bus), .reset(reset), .as_n(as_n), .addr(addr), .fc(fc),
         .read_cycle(read_cycle), .ciout_n(ciout_n), .overlay(overlay),
         .ram_size_bytes(27'h0800000), .hit(hit), .data(data),
         .board_complete(board_complete), .board_rdata(board_rdata),

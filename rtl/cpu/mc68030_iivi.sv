@@ -299,14 +299,14 @@ module mc68030_iivi #(
 
 			always @(posedge clk) begin
 				// The read latch may update on the same edge as the ACK.
-				// The cache takes din32 on the following falling edge.
+				// The cache takes din32 on the next bus clock.
 				complete <= board_complete;
 				if (reset || cpu_as_n) age <= 0;
 				else if (age != 6) age <= age + 1'b1;
 			end
 
 			iivx_cache cache (
-				.clk(clk), .reset(reset || reset_oe),
+				.clk(clk_bus), .reset(reset || reset_oe),
 				.as_n(cpu_as_n), .addr(cpu_a), .fc(cpu_fc),
 				.read_cycle(cpu_rw_n), .ciout_n(cpu_ciout_n),
 				.overlay(overlay), .ram_size_bytes(ram_size_bytes),
