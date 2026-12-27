@@ -184,6 +184,12 @@ module emu
 	localparam MDC_SDRAM = !MDC_DDR;
 `endif
 `endif
+	// The 68030 needs two SDRAM beats per fetch even with VRAM on DDR3.
+`ifdef IIVI_MC68030
+	localparam SDRAM_BURST = 1;
+`else
+	localparam SDRAM_BURST = MDC_SDRAM;
+`endif
 `ifdef IIVI_NO_VRAM_CACHE
 	localparam MDC_VRAM_CACHE = 0;
 `else
@@ -1133,7 +1139,7 @@ module emu
 	wire sdram_slot_served;
 	// A ROM write raises no SDRAM request, so it never gets a served slot;
 	// ack it at slot start and drop it (HSetState on a ROM resource does it).
-	wire cpu_mem_slot = !MDC_SDRAM || sdram_slot_served || (selectROM && !_cpuRW);
+	wire cpu_mem_slot = !SDRAM_BURST || sdram_slot_served || (selectROM && !_cpuRW);
 	wire cpu_walk_cycle;        // PMMU walker borrowing the bus (from tg68k dbg_walk_cycle_o)
 	wire cpu_fill_cycle;        // cache line-fill borrowing the bus (tg68k dbg_fill_cycle_o)
 	// SURGICAL gate: ONLY the borrowed PMMU-walk descriptor read waits for real
@@ -2799,7 +2805,7 @@ module emu
 
 		old_cyc <= dio_transfer_slot;
 		if(!dio_transfer_slot) dio_write <= ioctl_wait;
-		if (MDC_SDRAM) begin
+		if (SDRAM_BURST) begin
 			if (download_cycle && memoryLatch && dio_write &&
 			    (dio_floppy_oob || sdram_write_ready)) begin
 				ioctl_wait <= 0;
@@ -3026,7 +3032,7 @@ module emu
 	assign sdram_reinit = (sdram_reinit_cnt != 0);
 
 	wire [31:0] sdram_dbg;
-	sdram #(.ENABLE_SCAN(MDC_SDRAM), .ENABLE_CARD_CACHE(MDC_VRAM_CACHE)) sdram
+	sdram #(.ENABLE_SCAN(SDRAM_BURST), .ENABLE_CARD_CACHE(MDC_VRAM_CACHE)) sdram
 	(
 		// system interface
 		// Full init at config (`!pll_locked`), plus the gated user-reset

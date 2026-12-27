@@ -1,6 +1,14 @@
 `timescale 1ns/1ps
 
 module tb_sdram_transactions #(parameter SCAN = 0);
+`ifdef IIVI_MC68030
+    `include "board_mode.vh"
+    reg wide = 0;
+`else
+    localparam BOARD_SCAN = SCAN;
+    wire wide = 0;
+`endif
+    wire [15:0] dout2;
     localparam [25:0] CARD = 26'h0100000, RAM = 26'h0380000,
                       LEGACY = 26'h0180000, FLOPPY = 26'h0280000;
     localparam LINE_WORDS = 320, LINE_CLOCKS = 1859, REFRESH_LIMIT = 500;
@@ -27,18 +35,22 @@ module tb_sdram_transactions #(parameter SCAN = 0);
     wire [15:0] dq, dout;
     wire ram_ready, write_ready, dout_valid;
     wire [25:0] dout_addr;
-    wire legacy_ready;
+    wire legacy_ready, legacy_served;
     reg scan_valid = 0;
     reg [25:0] scan_addr = 0;
     wire scan_ready, scan_beat_valid, scan_done;
     wire [15:0] scan_data;
     wire scan_urgent;
 
-    sdram #(.ENABLE_SCAN(SCAN)) dut (
+    sdram #(.ENABLE_SCAN(BOARD_SCAN)) dut (
+`ifdef IIVI_MC68030
+        .wide(wide), .din2(16'hcdef), .ds2(2'b11), .dout2(dout2),
+`endif
         .clk_64(clk), .clk_8(!phase[2]), .init(init),
         .addr(addr), .din(din), .ds(ds), .oe(oe), .we(we),
         .dout(dout), .ram_ready(ram_ready), .write_ready(write_ready),
         .dout_addr(dout_addr), .dout_valid(dout_valid), .legacy_ready(legacy_ready),
+        .legacy_served(legacy_served),
         .reserve_slot(1'b0), .reserve_next(1'b0),
         .card_rd(1'b0), .card_wr(1'b0), .card_addr(26'd0),
         .card_din(16'd0), .card_ds(2'd0),
@@ -86,7 +98,7 @@ module tb_sdram_transactions #(parameter SCAN = 0);
                         $fatal(1, "Invalid cold precharge at %0t", $realtime);
                     if (first_command == 0) first_command = clocks;
                 end
-                9: if (command !== 3'b000 || sd_addr !== (SCAN ? 13'h223 : 13'h220))
+                9: if (command !== 3'b000 || sd_addr !== (BOARD_SCAN ? 13'h223 : 13'h220))
                     $fatal(1, "Invalid cold mode on chip %d", chip);
                 default: if (command !== 3'b001)
                     $fatal(1, "Expected eight cold refreshes on chip %d", chip);
@@ -128,6 +140,7 @@ module tb_sdram_transactions #(parameter SCAN = 0);
             reads_before = model.reads;
             writes_before = model.writes;
             tick();
+            if (legacy_served !== 1'b1) $fatal(1, "Unserved slot at %h", target);
             if (write_ready !== 1'b0 || (write_op && ram_ready !== 1'b0))
                 $fatal(1, "Stale ready after ACTIVE at %h", target);
             if (borrow) addr = target ^ 26'h3000101;
@@ -149,7 +162,7 @@ module tb_sdram_transactions #(parameter SCAN = 0);
                 if (ram_ready !== !borrow) $fatal(1, "Wrong live address qualification");
             end
             if (model.reads != reads_before + !write_op ||
-                model.writes != writes_before + write_op)
+                model.writes != writes_before + write_op + (write_op && wide))
                 $fatal(1, "Missing or duplicated CAS at %h", target);
             tick();
         end
@@ -311,6 +324,22 @@ module tb_sdram_transactions #(parameter SCAN = 0);
             model.refreshes[0] != 8 || model.refreshes[1] != 8)
             $fatal(1, "Incomplete cold init or request accepted during init");
         $display("Cold init: first command at clock %0d, eight refreshes per chip", first_command);
+
+`ifdef IIVI_MC68030
+        // Main loads two 16-bit words. The 68030 fetches both in one slot.
+        transact(1, 0, 16'h4080, 3, 0);
+        transact(1, 1, 16'h1234, 3, 0);
+        wide = 1;
+        transact(0, 0, 16'h4080, 0, 0);
+        if (dout2 !== 16'h1234)
+            $fatal(1, "ROM fetch got %h%h, expected 40801234", dout, dout2);
+        transact(1, RAM, 16'h89ab, 3, 0);
+        transact(0, RAM, 16'h89ab, 0, 0);
+        if (dout2 !== 16'hcdef)
+            $fatal(1, "RAM readback got %h%h, expected 89abcdef", dout, dout2);
+        $display("PASS: 68030 ROM fetch and wide RAM write/read");
+        $finish;
+`endif
 
         // Identical address and data, opposite lanes, consecutive slots.
         transact(1, CARD, 16'hffff, 3, 0);
