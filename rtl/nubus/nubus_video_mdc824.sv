@@ -400,10 +400,10 @@ module nubus_video_mdc824 #(
     wire [23:0] packed_color;
     wire [15:0] ddr_din;
     wire ddr_ready;
-    if (!DDR_VRAM) begin : no_ddr
+    generate if (!DDR_VRAM) begin : no_ddr
         assign {ddr_count, ddr_be, ddr_addr, ddr_write, ddr_rd, ddr_we} = 111'd0;
         assign {packed_color, ddr_din, ddr_ready} = 41'd0;
-    end
+    end endgenerate
     reg port_rd_r, port_wr_r;
     generate if (DDR_VRAM) begin : ddr_scan
         wire [10:0] next_row = v_cnt >= v_total - 11'd1 ? 11'd0 : v_cnt + 11'd1;
