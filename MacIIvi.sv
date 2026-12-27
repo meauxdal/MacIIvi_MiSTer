@@ -164,24 +164,10 @@ module emu
 	////////////////////   CLOCKS   ///////////////////
 
 	wire clk_sys, clk_mem;
-	wire mdc_clk, mdc_vmode, mdc_rom_wait, mdc_locked;
+	wire mdc_clk, mdc_vmode, mdc_rom_wait;
 `ifdef IIVI_JMFB
 	localparam MDC_SDRAM = 0;
-	wire jmfb_locked;
-	altera_pll #(
-		.reference_clock_frequency("50.0 MHz"), .operation_mode("direct"),
-		.number_of_clocks(1), .output_clock_frequency0("100.0 MHz"),
-		.phase_shift0("0 ps"), .duty_cycle0(50),
-		.pll_type("General"), .pll_subtype("General")
-	) jmfb_pll (
-		.refclk(CLK_50M), .rst(1'b0), .outclk(mdc_clk),
-		.locked(jmfb_locked), .fbclk(1'b0), .fboutclk()
-	);
-	reg [1:0] jmfb_lock_sync = 0;
-	always @(posedge clk_sys) jmfb_lock_sync <= {jmfb_lock_sync[0],jmfb_locked};
-	assign mdc_locked = jmfb_lock_sync[1];
 `else
-	assign mdc_locked = 1'b1;
 	assign mdc_clk = clk_sys;
 	assign mdc_vmode = 1'b0;
 	assign mdc_rom_wait = 1'b0;
@@ -218,6 +204,10 @@ module emu
 `ifdef IIVI_MC68030
 		.outclk_2(clk_cpu),
 `endif
+`ifdef IIVI_JMFB
+		// The pin reaches three PLL sites, and all are in use.
+		.outclk_3(mdc_clk),
+`endif
 		.locked(pll_locked)
 	);
 
@@ -243,7 +233,7 @@ module emu
 		if (video_rom_wr && ioctl_addr == 27'h7FFE) video_rom_loaded <= 1'b1;
 		if (egret_rom_wr && ioctl_addr == 27'h10FE) egret_rom_loaded <= 1'b1;
 	end
-	wire roms_ready = rom_loaded && video_rom_loaded && egret_rom_loaded && mdc_locked && !mdc_rom_wait;
+	wire roms_ready = rom_loaded && video_rom_loaded && egret_rom_loaded && !mdc_rom_wait;
 
 	localparam [1:0] status_cpu = 2'b10; // TG68K CPU type: 2'b10 = 68030
 	reg       n_reset = 0;
@@ -1903,7 +1893,7 @@ module emu
 `ifdef IIVI_JMFB
 	iivi_jmfb nubus_card (
 		.clk_sys, .clk_mem, .clk_vid_100(mdc_clk),
-		.reset(!_cpuReset || !mdc_locked), .hard_reset(!pll_locked_s),
+		.reset(!_cpuReset), .hard_reset(!pll_locked_s),
 		.monitor_512(cfg[10]), .rom_wr(video_rom_wr), .rom_addr(ioctl_addr[14:0]),
 		.rom_data(ioctl_data), .rom_wait(mdc_rom_wait),
 		.select(slot_space && slotNum == 2'd2 && !_cpuAS), .rw(_cpuRW),

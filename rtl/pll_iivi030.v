@@ -7,6 +7,9 @@ module pll_iivi030 (
 	output wire outclk_0,   // 65 MHz
 	output wire outclk_1,   // 32.5 MHz
 	output wire outclk_2,   // 16.25 MHz
+`ifdef IIVI_JMFB
+	output wire outclk_3,   // 100 MHz, 8*24 video
+`endif
 	output wire locked
 );
 	pll_iivi030_pll_0002 pll_inst (
@@ -14,6 +17,9 @@ module pll_iivi030 (
 		.outclk_0 (outclk_0),
 		.outclk_1 (outclk_1),
 		.outclk_2 (outclk_2),
+`ifdef IIVI_JMFB
+		.outclk_3 (outclk_3),
+`endif
 		.locked   (locked)
 	);
 endmodule
@@ -24,13 +30,24 @@ module pll_iivi030_pll_0002 (
 	output wire outclk_0,
 	output wire outclk_1,
 	output wire outclk_2,
+`ifdef IIVI_JMFB
+	output wire outclk_3,
+`endif
 	output wire locked
 );
 	altera_pll #(
 		.fractional_vco_multiplier("true"),
 		.reference_clock_frequency("50.0 MHz"),
 		.operation_mode("direct"),
+`ifdef IIVI_JMFB
+		// All four divide exactly from a 1300 MHz VCO.
+		.number_of_clocks(4),
+		.output_clock_frequency3("100.000000 MHz"),
+		.phase_shift3("0 ps"),
+		.duty_cycle3(50),
+`else
 		.number_of_clocks(3),
+`endif
 		.output_clock_frequency0("65.000000 MHz"),
 		.phase_shift0("0 ps"),
 		.duty_cycle0(50),
@@ -44,7 +61,11 @@ module pll_iivi030_pll_0002 (
 		.pll_subtype("General")
 	) altera_pll_i (
 		.rst      (1'b0),
+`ifdef IIVI_JMFB
+		.outclk   ({outclk_3, outclk_2, outclk_1, outclk_0}),
+`else
 		.outclk   ({outclk_2, outclk_1, outclk_0}),
+`endif
 		.locked   (locked),
 		.fboutclk (),
 		.fbclk    (1'b0),
