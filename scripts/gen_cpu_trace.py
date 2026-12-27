@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write rtl/cpu/mc68030_top_trace.sv from the unmodified mc68030_top.sv.
+"""Write rtl/cpu/mc68030_top_trace.sv from mc68030_top.sv.
 
 The copy only adds outputs for the POST trace overlay. Run again after taking
 a newer copy of the CPU. Every insertion point must occur exactly once.
