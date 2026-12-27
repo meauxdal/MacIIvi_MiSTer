@@ -140,6 +140,8 @@ module mc68030_iivi #(
 `else
 	mc68030_top #(
 `endif
+		// LC II microcode preserves PMOVE prefetch and limits bit field I/O.
+		.UCODE_HEX  ("rtl/cpu/mc68030_iivi_ucode.memh"),
 		.CPU_MODEL  (2)
 	) cpu (
 		.clk_80       (clk_bus),

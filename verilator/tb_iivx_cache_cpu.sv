@@ -57,7 +57,21 @@ module tb_iivx_cache_cpu;
     reg [31:0] cycle_addr;
     bit cycle_read, l1_active;
     integer reads = 0, l1_reads = 0, writes = 0, conflicts = 0, clocks;
+    integer bf_reads = 0, bf_writes = 0;
+    bit pmove_seen;
+    always @(posedge clk_cpu) if (!reset && dut.cpu.upc_cur == 11'h6b6) begin
+        if (dut.cpu.uword.au_op != mc68030_pkg::AU_ADVANCE_IR ||
+            dut.cpu.uword.seq_op != mc68030_pkg::SEQ_END_INST)
+            $fatal(1, "PMOVE discarded prefetch");
+        pmove_seen = 1;
+    end
     always @(negedge dut.cpu_as_n) begin
+        if (dut.cpu_a >= 'h300d && dut.cpu_a <= 'h3010) begin
+            if (dut.cpu_a != 'h300d || dut.cpu_siz != 2'b01)
+                $fatal(1, "BFINS address %h size %b", dut.cpu_a, dut.cpu_siz);
+            if (dut.cpu_rw_n) bf_reads++;
+            else bf_writes++;
+        end
         cycle_start = $time;
         cycle_addr = {dut.cpu_a[31:2], 2'b00};
         cycle_read = dut.cpu_rw_n;
@@ -113,6 +127,13 @@ module tb_iivx_cache_cpu;
         ram[CONFLICT >> 2] = 32'h89abcdef;
         emit(16'h3e3c); emit(4095);              // wait for reset tag clear
         emit(16'h51cf); emit(16'hfffe);
+        ram['h300c >> 2] = 32'h55081234;
+        emit(16'h287c); emit(0); emit(16'h3000); // movea.l #$3000,a4
+        emit(16'h7002);                          // moveq #2,d0
+        emit(16'hefec); emit(16'h0182); emit(13); // bfins d0,13(a4){6:2}
+        ram['h3100 >> 2] = 0;
+        emit(16'h207c); emit(0); emit(16'h3100);
+        emit(16'hf010); emit(16'h4000);          // pmove (a0),tc
         check_long(TARGET[15:0], 32'h12345678);
         check_long(TARGET[15:0], 32'h12345678);
         emit(16'h11fc); emit(16'h00aa); emit(16'h2009);
@@ -136,6 +157,9 @@ module tb_iivx_cache_cpu;
         #1 reset = 0;
         wait (ram[DONE >> 2] == 32'hcafebabe || dut.cpu.dbg_pc == 32'h400);
         if (dut.cpu.dbg_pc == 32'h400) $fatal(1, "guest data comparison failed");
+        if (!pmove_seen || bf_reads != 1 || bf_writes != 1 || ram['h300c >> 2] !== 32'h550a1234)
+            $fatal(1, "PMOVE %b, BFINS %0d/%0d data %h", pmove_seen, bf_reads, bf_writes, ram['h300c >> 2]);
+        $display("PASS: BFINS byte cycles and PMOVE prefetch micro-op");
         if (reads != 5 || writes != 2 || conflicts != 1 || l1_reads != 1 ||
             board_reads != 2 || board_writes != 2 || io_reads != 2 ||
             ram[TARGET >> 2] !== 32'h12aabeef)
