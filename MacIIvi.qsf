@@ -68,7 +68,10 @@ set_global_assignment -name SEED 5
 # Disable YC / Composite output to save some resources
 #set_global_assignment -name VERILOG_MACRO "MISTER_DISABLE_YC=1"
 
-# Bender's 68030 requires the 8*24's VRAM in SDRAM. Comment out for TG68K.
+# Experimental 8*24 scanout including Millions (default: SDRAM).
+#set_global_assignment -name VERILOG_MACRO "IIVI_DDR_VRAM=1"
+
+# Comment out for TG68K.
 set_global_assignment -name VERILOG_MACRO "IIVI_MC68030=1"
 
 # Disable ALSA audio output to save some resources
@@ -329,6 +332,7 @@ set_global_assignment -name VERILOG_FILE rtl/sdram.v
 set_global_assignment -name VERILOG_FILE rtl/scsi.v
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/cd_audio.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/ncr5380.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/nubus/mdc_ddr.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/nubus/nubus_video_mdc824.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/nubus/vram_ram.sv
 

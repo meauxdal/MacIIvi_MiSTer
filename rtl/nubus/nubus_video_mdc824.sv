@@ -22,7 +22,7 @@
 // 1/2/4/8 bpp are supported (VRAM_WORDS BRAM words; 8 bpp @ 640x480 needs
 // 300 KB).  24 bpp (RAMDAC mode 0xD) is stored packed, 3 bytes per pixel
 // (640x480 = 900 KB of the 1 MB card): the CPU-side packed aperture is
-// implemented (SDRAM backend), its scanout is not.
+// implemented on SDRAM and DDR3. Only DDR3 scans out packed pixels.
 
 module nubus_video_mdc824 #(
     parameter SLOT_ID = 4'hE,
@@ -36,7 +36,8 @@ module nubus_video_mdc824 #(
     // (SDRAM window at word $100000), never scanned out. The visible
     // framebuffer (8bpp @ 640x480 = 300KB) always fits the BRAM portion.
     parameter integer TOTAL_WORDS = 524288,
-    parameter SDRAM_VRAM = 0
+    parameter SDRAM_VRAM = 0,
+    parameter DDR_VRAM = 0
 ) (
     input clk,
     input reset,
@@ -95,6 +96,13 @@ module nubus_video_mdc824 #(
     input      [15:0] scan_data,
     input             scan_done,
     output     [15:0] scan_misses,
+
+    input ddr_busy, ddr_valid,
+    input [63:0] ddr_data,
+    output [7:0] ddr_count, ddr_be,
+    output [28:0] ddr_addr,
+    output [63:0] ddr_write,
+    output ddr_rd, ddr_we,
 
     // Declaration ROM download
     input        rom_wr,
@@ -240,7 +248,7 @@ module nubus_video_mdc824 #(
     // Map to the 2-bit pipeline mode (0=1bpp,1=2bpp,2=4bpp,3=8bpp).
     wire [1:0] mode = (rmode == 4'h0) ? 2'd0 :
                       (rmode == 4'h4) ? 2'd1 :
-                      (rmode == 4'h8) ? 2'd2 : 2'd3;  // 0xC/0xD -> 8bpp (24bpp later)
+                      (rmode == 4'h8) ? 2'd2 : 2'd3;
 
     // ========================================================================
     // Pixel clock (fractional accumulator). clk here is THIS core's clk_sys =
@@ -367,7 +375,7 @@ module nubus_video_mdc824 #(
     // ========================================================================
     // Scanout VRAM address calculation
     //   fb_byte = base_reg*32 + v*stride_bytes + h_byte
-    //   stride_bytes = stride_reg << 2  (<<3 for 24bpp, deferred)
+    // Packed mode doubles both register units.
     // ========================================================================
     wire [24:0] base_bytes   = {base_reg[19:0], 5'b00000};   // * 32
     wire [13:0] stride_bytes = {stride_reg[11:0], 2'b00};    // * 4
@@ -388,7 +396,41 @@ module nubus_video_mdc824 #(
 
     wire [15:0] pixel_word;
     wire scan_pixel_valid;
-    generate if (SDRAM_VRAM) begin : sdram_scan
+    wire direct = DDR_VRAM && rmode == 4'hd;
+    wire [23:0] packed_color;
+    wire [15:0] ddr_din;
+    wire ddr_ready;
+    if (!DDR_VRAM) begin : no_ddr
+        assign {ddr_count, ddr_be, ddr_addr, ddr_write, ddr_rd, ddr_we} = 111'd0;
+        assign {packed_color, ddr_din, ddr_ready} = 41'd0;
+    end
+    reg port_rd_r, port_wr_r;
+    generate if (DDR_VRAM) begin : ddr_scan
+        wire [10:0] next_row = v_cnt >= v_total - 11'd1 ? 11'd0 : v_cnt + 11'd1;
+        wire [25:0] offset = {1'b0, base_bytes} + next_row * {12'd0, stride_bytes};
+        wire [26:0] start_byte = direct ? {offset, 1'b0} : {1'b0, offset};
+        wire [10:0] bytes = direct ? h_res + (h_res << 1) : h_res >> (2'd3 - mode);
+        wire [10:0] index_byte = direct ? h_cnt + (h_cnt << 1) : {1'b0, h_byte};
+        wire [23:0] pixel;
+        assign packed_color = pixel;
+        assign pixel_word = {2{pixel[7:0]}};
+        assign {scan_valid, scan_urgent, scan_addr} = 28'd0;
+
+        mdc_ddr memory (
+            .clk(clk), .reset(reset),
+            .cpu_addr(vram_addr[18:0]), .cpu_data(vram_dout), .cpu_ds(ext_ds),
+            .cpu_rd(port_rd_r), .cpu_wr(port_wr_r), .cpu_ready(ddr_ready), .cpu_result(ddr_din),
+            .line_start(clk_video_en && h_cnt == 0 && next_row < v_res),
+            .line_end(clk_video_en && h_cnt >= h_total - 11'd1),
+            .line_addr(start_byte), .line_bytes(bytes),
+            .geometry({monitor_512, direct, mode, base_reg[19:0], stride_reg[11:0]}),
+            .pixel_en(clk_video_en), .pixel_index(index_byte), .direct(direct),
+            .pixel(pixel), .pixel_valid(scan_pixel_valid), .misses(scan_misses),
+            .ddr_busy(ddr_busy), .ddr_valid(ddr_valid), .ddr_data(ddr_data),
+            .ddr_count(ddr_count), .ddr_be(ddr_be), .ddr_addr(ddr_addr),
+            .ddr_write(ddr_write), .ddr_rd(ddr_rd), .ddr_we(ddr_we)
+        );
+    end else if (SDRAM_VRAM) begin : sdram_scan
         wire [10:0] next_row = v_cnt >= v_total - 11'd1 ? 11'd0 : v_cnt + 11'd1;
         wire [25:0] row_word = {2'b00, base_bytes[24:1]} +
                                next_row * {13'd0, stride_bytes[13:1]};
@@ -444,24 +486,22 @@ module nubus_video_mdc824 #(
     // whichever port owns the word. RMW partial writes work identically
     // over both (read-merge-write through the same mux).
     reg  ext_sel_r;
-    reg  port_rd_r, port_wr_r;
     assign vram_rd = port_rd_r & ~ext_sel_r;
     assign vram_wr = port_wr_r & ~ext_sel_r;
-    assign ext_rd  = port_rd_r &  ext_sel_r;
-    assign ext_wr  = port_wr_r &  ext_sel_r;
-    assign ext_ds  = SDRAM_VRAM ? cpu_write_strobes : 2'b11;
-    wire        port_ready = ext_sel_r ? ext_ready : vram_ready;
-    wire [15:0] port_din   = ext_sel_r ? ext_din   : vram_din;
+    assign ext_rd  = port_rd_r & ext_sel_r & !DDR_VRAM;
+    assign ext_wr  = port_wr_r & ext_sel_r & !DDR_VRAM;
+    localparam EXTERNAL_VRAM = SDRAM_VRAM || DDR_VRAM;
+    assign ext_ds  = EXTERNAL_VRAM ? cpu_write_strobes : 2'b11;
+    wire        port_ready = DDR_VRAM ? ddr_ready : ext_sel_r ? ext_ready : vram_ready;
+    wire [15:0] port_din   = DDR_VRAM ? ddr_din : ext_sel_r ? ext_din   : vram_din;
 
     // Packed-RGB aperture (ctrl bit 2, MAME nubus_48gc.cpp rgb_pack/unpack):
     // aperture longword p is one pixel stored as bytes 3p+0/1/2 = R/G/B, so
     // the CPU view spans ~$155555 of the 1MB card. On the 16-bit bus, half 0
     // = {X,R} (X dropped on write, reads $00) and half 1 = {G,B}; each half
     // is 0-2 byte-strobed ops, a same-word G/B pair one full-word op. Bytes
-    // past 1MB drop on write and read $FF. SDRAM backend only: it takes the
-    // byte strobes natively.
-    // TODO: mode $D scanout (3 bytes/pixel) is not implemented.
-    wire pack_mode = SDRAM_VRAM && ctrl[2];
+    // past 1MB drop on write and read $FF. Both external backends support byte strobes.
+    wire pack_mode = EXTERNAL_VRAM && ctrl[2];
     wire [18:0] pk_pixel = local_addr[20:2];
     wire [20:0] pk_b0 = {2'd0, pk_pixel} + {1'd0, pk_pixel, 1'b0};  // R = 3p
     wire [20:0] pk_b1 = pk_b0 + 21'd1;                                // G
@@ -731,7 +771,7 @@ module nubus_video_mdc824 #(
                         // tail (ext port); beyond -> ack-and-drop as before.
                         else if (!rw_n && addr_is_vram) begin
                             if (cpu_vram_word < TOTAL_WORDS) begin
-                                ext_sel_r <= SDRAM_VRAM || (cpu_vram_word >= VRAM_WORDS);
+                                ext_sel_r <= EXTERNAL_VRAM || (cpu_vram_word >= VRAM_WORDS);
                                 vram_addr <= VRAM_BASE + {5'd0, cpu_vram_word};
                                 cpu_write_data <= data_in;
                                 cpu_write_strobes <= uds_lds;
@@ -750,7 +790,7 @@ module nubus_video_mdc824 #(
                                 // QuickDraw store (the dominant term of the
                                 // video-benchmark gap).
                                 ack_delay <= 3'd2;
-                                if (uds_lds == 2'b11 || (SDRAM_VRAM && uds_lds != 2'b00)) begin
+                                if (uds_lds == 2'b11 || (EXTERNAL_VRAM && uds_lds != 2'b00)) begin
                                     cpu_write_merged <= data_in;
                                     vram_dout <= data_in;
                                     state <= S_CPU_WRITE;
@@ -764,7 +804,7 @@ module nubus_video_mdc824 #(
                         // ---- VRAM read (raw) ----
                         else if (rw_n && addr_is_vram) begin
                             if (cpu_vram_word < TOTAL_WORDS) begin
-                                ext_sel_r <= SDRAM_VRAM || (cpu_vram_word >= VRAM_WORDS);
+                                ext_sel_r <= EXTERNAL_VRAM || (cpu_vram_word >= VRAM_WORDS);
                                 vram_addr <= VRAM_BASE + {5'd0, cpu_vram_word};
                                 state <= S_CPU_READ;
                             end else begin
@@ -982,7 +1022,9 @@ module nubus_video_mdc824 #(
         valid_out <= pixel_valid;
         mono_out <= pixel_idx[0];
     end
-    wire [23:0] color = mono_mode ? {3{mono_out ? 8'h22 : 8'hEE}} : clut_out;
+    reg [23:0] direct_out;
+    always @(posedge clk) if (clk_video_en) direct_out <= packed_color;
+    wire [23:0] color = direct ? direct_out : mono_mode ? {3{mono_out ? 8'h22 : 8'hEE}} : clut_out;
     assign {vga_b, vga_g, vga_r} = valid_out ? color : 24'd0;
 
     // ========================================================================

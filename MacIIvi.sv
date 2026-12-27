@@ -33,7 +33,6 @@ module emu
 	// USER_OUT is driven by the mt32pi instance (user-port MIDI + I2C);
 	// unused user-port pins are held at '1 inside sys/mt32pi.sv.
 
-	assign {DDRAM_CLK, DDRAM_BURSTCNT, DDRAM_ADDR, DDRAM_DIN, DDRAM_BE, DDRAM_RD, DDRAM_WE} = 0;
 	assign {SD_SCK, SD_MOSI, SD_CS} = 'Z;
 
 	assign LED_USER  = dio_download || (disk_act ^ |diskMotor);
@@ -161,12 +160,17 @@ module emu
 	////////////////////   CLOCKS   ///////////////////
 
 	wire clk_sys, clk_mem;
-	// mdc824 VRAM backend: SDRAM (default, full 1MB) or the older BRAM
-	// framebuffer with an SDRAM cold tail (IIVI_BRAM_VRAM).
+`ifdef IIVI_DDR_VRAM
+	localparam MDC_DDR = 1;
+`else
+	localparam MDC_DDR = 0;
+`endif
+	assign DDRAM_CLK = MDC_DDR ? clk_sys : 1'b0;
+	// The BRAM backend keeps the cold tail in SDRAM.
 `ifdef IIVI_BRAM_VRAM
 	localparam MDC_SDRAM = 0;
 `else
-	localparam MDC_SDRAM = 1;
+	localparam MDC_SDRAM = !MDC_DDR;
 `endif
 `ifdef IIVI_NO_VRAM_CACHE
 	localparam MDC_VRAM_CACHE = 0;
@@ -1876,8 +1880,7 @@ module emu
 	// window at word $100000 (up to the floppy area at $180000). The IIvi
 	// Slot Manager hard-fails the card if PrimaryInit's sizing probe (write
 	// $AAAAAAAA @ byte $F4B00, read back) misses: sad Mac $0F/$33.
-	// TODO: 24bpp (RAMDAC mode $D) scanout is not implemented; a 1MB card
-	// offers Millions in Monitors and that mode displays garbage.
+	// Mode $D (Millions) requires the optional DDR3 scanout path.
 	//
 	// IIVI_BRAM_VRAM only: MDC_VRAM_WORDS is the scanned-out BRAM portion;
 	// words above it are a CPU-only cold tail in the same SDRAM window. The
@@ -1902,7 +1905,10 @@ module emu
 	localparam MDC_VRAM_WORDS = 157696;   // 308KB hot BRAM (308 M10K)
 `endif
 	nubus_video_mdc824 #(.SLOT_ID(4'hE), .VRAM_WORDS(MDC_VRAM_WORDS),
-	                     .TOTAL_WORDS(524288), .SDRAM_VRAM(MDC_SDRAM)) nubus_card (
+	                     .TOTAL_WORDS(524288), .SDRAM_VRAM(MDC_SDRAM), .DDR_VRAM(MDC_DDR)) nubus_card (
+		.ddr_busy(DDRAM_BUSY), .ddr_count(DDRAM_BURSTCNT), .ddr_addr(DDRAM_ADDR),
+		.ddr_data(DDRAM_DOUT), .ddr_valid(DDRAM_DOUT_READY), .ddr_rd(DDRAM_RD),
+		.ddr_write(DDRAM_DIN), .ddr_be(DDRAM_BE), .ddr_we(DDRAM_WE),
 		.clk(clk_sys),
 		.reset(!_cpuReset),
 		// Real A0 required: the declaration ROM lives on byte lane 3
@@ -1952,7 +1958,7 @@ module emu
 		.dbg_state(card_state)
 	);
 
-	generate if (!MDC_SDRAM) begin : bram_vram
+	generate if (!MDC_SDRAM && !MDC_DDR) begin : bram_vram
 	vram_ram #(.WORDS(MDC_VRAM_WORDS)) mdc_vram (
 		.clk(clk_sys),
 		.addr(mdc_vram_addr),
