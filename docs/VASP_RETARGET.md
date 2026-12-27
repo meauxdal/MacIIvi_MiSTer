@@ -175,8 +175,7 @@ table at $4084AB4A (disassembly-verified):
 | 6 ($A55A2016) | $26 | Macintosh IIvi (44) |
 
 The stock ROM adds 6 to BoxFlag at $40816AEC to get the Gestalt machine
-type. The OSD Model bit (status[1]) selects IIvi or P600 on reset.
-P600 also enables the faster off-bus CPU cycles.
+type. Each Quartus project fixes the box ID and CPU speed.
 
 ## What carries over UNCHANGED
 

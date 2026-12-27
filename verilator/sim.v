@@ -485,9 +485,7 @@ module emu
 	end
 `endif
 
-	// +p600 plusarg = the FPGA's OSD Machine select (MacIIvi.sv status_machine):
-	// P600 box-ID + cpu_turbo (2x off-bus clkena). Constant through a sim run,
-	// mirroring the reset-latched semantics.
+	// +p600 selects the Performa 600 box ID and TG68K turbo for this run.
 	reg sim_p600;
 	initial sim_p600 = ($test$plusargs("p600") != 0);
 	tg68k tg68k (
@@ -1093,8 +1091,6 @@ module emu
 		.selectPseudoVIA(selectPseudoVIA),
 		.pseudovia_data_in(pseudovia_dout),
 		.selectBoxID(selectBoxID),
-		// +p600: Performa 600 identity ($A55A2015, IIvx family) + cpu_turbo 32MHz mode —
-		// the sim twin of MacIIvi.sv's reset-latched OSD Machine (O1) select.
 		.machine({1'b0, sim_p600}),
 		// was left unconnected in the LC II sim (floated 0) — the IIvi RAM
 		// probe depends on unmapped reads returning open-bus $FFFF

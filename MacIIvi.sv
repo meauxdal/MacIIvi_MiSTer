@@ -103,10 +103,8 @@ module emu
 		"-Mac IIvx;",
 `elsif IIVI_CPU32      // MacPerforma600.qpf
 		"-Macintosh Performa 600;",
-`elsif IIVI_MC68030   // 16 MHz here; MacPerforma600.qpf runs at 32
-		"O[1],Model,Mac IIvi,Performa 600;",
 `else
-		"O[1],Model,Mac IIvi (16 MHz),Performa 600 (32 MHz);",
+		"-Mac IIvi;",
 `endif
 		// menumask bit 4 = SDRAM module >=64MB. 36/48MB stay inside chip 0;
 		// 68MB (chip 1) is hidden pending a hardware fix of that path.
@@ -285,9 +283,9 @@ module emu
 	// n_reset is held. Aspect ratio and scale stay live on status.
 	reg [31:0] cfg = 0;
 	always @(posedge clk_sys) if (~n_reset) cfg <= status;
-	// Settings that wait for reset: model (1), memory (4:2), monitor (10),
+	// Bit 1 is retired. Settings that wait for reset: memory (4:2), monitor (10),
 	// CD-ROM drive (18) and the Audio page (31:26, 24:22).
-	localparam [31:0] CFG_MASK = 32'hFDC4041E;
+	localparam [31:0] CFG_MASK = 32'hFDC4041C;
 	wire osd_pending = |((status ^ cfg) & CFG_MASK) | pram_mount_deferred;
 
 	// menumask: bit 0 = changes pending; bits 1-3 hide MT32-pi options that do
@@ -298,15 +296,14 @@ module emu
 	                               status[24] | ~status[26], status[24] | status[26],
 	                               status[24], osd_pending};
 
-	// Model selects the box ID and CPU speed. The bus stays at 16 MHz.
 	wire [2:0] status_mem     = cfg[4:2];
 	// 0 = IIvi 16MHz, 1 = P600 32MHz, 2 = IIvx 32MHz
 `ifdef IIVI_IIVX
-	wire [1:0] status_machine = 2'd2;
+	localparam [1:0] status_machine = 2'd2;
 `elsif IIVI_CPU32
-	wire [1:0] status_machine = 2'd1;
+	localparam [1:0] status_machine = 2'd1;
 `else
-	wire [1:0] status_machine = {1'b0, cfg[1]};
+	localparam [1:0] status_machine = 2'd0;
 `endif
 
 	// hps_io block-device buses (all VDNUM devices)
@@ -1617,7 +1614,7 @@ module emu
 		.phi1       ( cpu_en_p  ),
 		.phi2       ( cpu_en_n  ),
 		.cpu        ( 2'b10 ),  // 68030 (Mac LC II); old selectable form: {status_cpu[1], |status_cpu}
-		.cpu_turbo  ( status_machine[0] ),   // P600: 2x off-bus beats (reset-latched)
+		.cpu_turbo  ( status_machine[0] ),   // P600: 2x off-bus beats
 		.ram_size_bytes ( ram_size_bytes ),  // bounds the cacheable-RAM decode
 		// Line-fill capture strobe: TRUE only on edges where din is the LIVE
 		// passthrough of the fill word's just-served SDRAM data. Every term is
