@@ -30,4 +30,10 @@ The floppy drive accepts raw, DiskCopy 4.2 and MOOF images. Settings, mounted di
 
 Open the matching Quartus project above. Successful builds write their RBFs to `output_files/`. The [whole-core SDRAM bench](verilator/top_bench/build.sh) and [IIvx FPU tests](verilator/fpu_bench/run.sh) run under Verilator.
 
+### Experimental Apple 8*24
+
+[IIvi JMFB](MacIIvi_JMFB.qpf) and [IIvx JMFB](MacIIvx_JMFB.qpf) use [Bender's IIfx card and DDR3 arbiter](https://github.com/bender65816/MacIIfx_MiSTer/tree/2cb13113496f897ad7be5c3d219c38719ce0be02) ([GPL-3.0-or-later](rtl/cpu/mc68030/LICENSE)). They use the same three ROM files and monitor settings as the standard projects. Millions is experimental at 640x480 and 512x384. The standard projects retain SDRAM video.
+
+The shared RTL in [jmfb](rtl/nubus/jmfb/) uses the IIfx monitor and DDR3 constants. An empty `DECLROM_HEX` selects external ROM loading. The [IIvi adapter](rtl/nubus/iivi_jmfb.sv) handles slot E, split 16-bit transfers and the upper 16 KiB of `boot1.rom`. It drives the card's 40/80 MHz ports at 32.5/65 MHz with the same 1:2 phase relationship. Video runs at 100 MHz. Run `bash verilator/vram_bench/run_jmfb.sh` from the repository root to test the adapter and card.
+
 Forked from danifunker's Macintosh IIvi core. See the [license](LICENSE) and [hardware notes](docs/MacIIvi_HardwareConfig.md).

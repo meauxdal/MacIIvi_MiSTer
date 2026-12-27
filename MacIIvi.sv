@@ -21,6 +21,10 @@
 //============================================================================
 
 // MacIIvx.qpf has no room for the overlay that MacIIvi.qsf can turn on.
+`ifdef IIVI_JMFB
+// The trace overlay requires clk_sys pixel timing.
+`undef IIVI_POST_TRACE
+`endif
 `ifdef IIVI_NO_POST_TRACE
 `undef IIVI_POST_TRACE
 `endif
@@ -160,6 +164,27 @@ module emu
 	////////////////////   CLOCKS   ///////////////////
 
 	wire clk_sys, clk_mem;
+	wire mdc_clk, mdc_vmode, mdc_rom_wait, mdc_locked;
+`ifdef IIVI_JMFB
+	localparam MDC_SDRAM = 0;
+	wire jmfb_locked;
+	altera_pll #(
+		.reference_clock_frequency("50.0 MHz"), .operation_mode("direct"),
+		.number_of_clocks(1), .output_clock_frequency0("100.0 MHz"),
+		.phase_shift0("0 ps"), .duty_cycle0(50),
+		.pll_type("General"), .pll_subtype("General")
+	) jmfb_pll (
+		.refclk(CLK_50M), .rst(1'b0), .outclk(mdc_clk),
+		.locked(jmfb_locked), .fbclk(1'b0), .fboutclk()
+	);
+	reg [1:0] jmfb_lock_sync = 0;
+	always @(posedge clk_sys) jmfb_lock_sync <= {jmfb_lock_sync[0],jmfb_locked};
+	assign mdc_locked = jmfb_lock_sync[1];
+`else
+	assign mdc_locked = 1'b1;
+	assign mdc_clk = clk_sys;
+	assign mdc_vmode = 1'b0;
+	assign mdc_rom_wait = 1'b0;
 `ifdef IIVI_DDR_VRAM
 	localparam MDC_DDR = 1;
 `else
@@ -171,6 +196,7 @@ module emu
 	localparam MDC_SDRAM = 0;
 `else
 	localparam MDC_SDRAM = !MDC_DDR;
+`endif
 `endif
 `ifdef IIVI_NO_VRAM_CACHE
 	localparam MDC_VRAM_CACHE = 0;
@@ -217,7 +243,7 @@ module emu
 		if (video_rom_wr && ioctl_addr == 27'h7FFE) video_rom_loaded <= 1'b1;
 		if (egret_rom_wr && ioctl_addr == 27'h10FE) egret_rom_loaded <= 1'b1;
 	end
-	wire roms_ready = rom_loaded && video_rom_loaded && egret_rom_loaded;
+	wire roms_ready = rom_loaded && video_rom_loaded && egret_rom_loaded && mdc_locked && !mdc_rom_wait;
 
 	localparam [1:0] status_cpu = 2'b10; // TG68K CPU type: 2'b10 = 68030
 	reg       n_reset = 0;
@@ -684,7 +710,8 @@ module emu
 		.ioctl_wr(ioctl_write),
 		.ioctl_addr(ioctl_addr),
 		.ioctl_dout(ioctl_data),
-		.ioctl_wait(ioctl_wait),
+		.ioctl_wait(ioctl_wait || mdc_rom_wait),
+		.new_vmode(mdc_vmode),
 
 		.TIMESTAMP(TIMESTAMP),
 
@@ -701,10 +728,7 @@ module emu
 	);
 
 	// ------------------------------------------------------------------------
-	// Display source. DEFAULT = the mdc824 NuBus card is THE display, exactly
-	// like the Mac II core (lbmactwo): CLK_VIDEO is clk_sys and the card's
-	// fractional-accumulator ce_pixel paces the scanout — no second video PLL,
-	// no muxed-clock Fitter Err 15836. The built-in video keeps its register
+	// NuBus supplies the display. The built-in video keeps its register
 	// surfaces (VRAM window / VDAC / montype) for the ROM's POST, but reports
 	// monitor sense 7 ("no display attached"), the real no-monitor-on-DB15 +
 	// NuBus-card configuration, so the ROM adopts the 8*24 as boot display.
@@ -728,7 +752,7 @@ module emu
 	assign VGA_F1 = 0;
 	assign VGA_SL = 0;
 `else
-	assign CLK_VIDEO = clk_sys;
+	assign CLK_VIDEO = mdc_clk;
 	assign CE_PIXEL  = mdc_ce_pixel;
 
 `ifdef IIVI_MT32_LCD
@@ -934,7 +958,7 @@ module emu
 	wire selectSlot;       // NuBus $FC/$FD/$FE slot space
 	wire [1:0] slotNum;    // 0=$C 1=$D 2=$E
 	// NuBus slot $E: Apple Display Card 8*24 (mdc824) — bus-side integration.
-	// The card self-decodes $E/$FE; slots $C/$D fall to the open-bus path.
+	// Slots $C/$D fall to the open-bus path.
 	wire [15:0] nubusDataOut;   // slot-space read data (card or open-bus $FFFF)
 	wire        nubusAck_n;     // slot-space DTACK (card ack or open-bus ack)
 	wire        nubus_nmrq_n;   // card VBL IRQ (active low) -> pseudoVIA slot $E
@@ -981,7 +1005,7 @@ module emu
 	(
 		.CLK_AUDIO(CLK_AUDIO),
 `ifdef IIVI_MT32_LCD
-		.CLK_VIDEO(clk_sys),
+		.CLK_VIDEO(mdc_clk),
 		.CE_PIXEL(mdc_ce_pixel),
 		.VGA_VS(mdc_vs),
 		.VGA_DE(mdc_blank),
@@ -1876,6 +1900,25 @@ module emu
 	wire [15:0] card_ack_cnt;
 	wire  [3:0] card_state;
 
+`ifdef IIVI_JMFB
+	iivi_jmfb nubus_card (
+		.clk_sys, .clk_mem, .clk_vid_100(mdc_clk),
+		.reset(!_cpuReset || !mdc_locked), .hard_reset(!pll_locked_s),
+		.monitor_512(cfg[10]), .rom_wr(video_rom_wr), .rom_addr(ioctl_addr[14:0]),
+		.rom_data(ioctl_data), .rom_wait(mdc_rom_wait),
+		.select(slot_space && slotNum == 2'd2 && !_cpuAS), .rw(_cpuRW),
+		.addr({cpuAddr[23:1],tg68_a[0]}), .ds({~_cpuUDS,~_cpuLDS}),
+		.din(cpuDataOut), .dout(nubusDataOut_card), .ack_n(nubusAck_card),
+		.irq_n(nubus_nmrq_n), .ack_count(card_ack_cnt), .debug_state(card_state),
+		.ce_pixel(mdc_ce_pixel), .vga_r(mdc_r), .vga_g(mdc_g), .vga_b(mdc_b),
+		.vga_hs(mdc_hs), .vga_vs(mdc_vs), .vga_de(mdc_blank), .new_vmode(mdc_vmode),
+		.DDRAM_CLK, .DDRAM_BUSY, .DDRAM_BURSTCNT, .DDRAM_ADDR, .DDRAM_DOUT,
+		.DDRAM_DOUT_READY, .DDRAM_RD, .DDRAM_DIN, .DDRAM_BE, .DDRAM_WE
+	);
+	assign {card_ext_rd,card_ext_wr,card_ext_ds} = 4'd0;
+	assign {mdc_vram_addr,mdc_vram_dout} = 41'd0;
+	assign {scan_valid,scan_urgent,scan_addr,scan_misses} = 44'd0;
+`else
 	// Card VRAM is 1MB like the real 8*24 (8 x 128Kx8 VRAMs), in the SDRAM
 	// window at word $100000 (up to the floppy area at $180000). The IIvi
 	// Slot Manager hard-fails the card if PrimaryInit's sizing probe (write
@@ -1977,6 +2020,7 @@ module emu
 		assign mdc_vram_scan_data = 16'd0;
 	end endgenerate
 
+`endif
 	// Empty-slot open bus: slots $C/$D -- after 32 clk_sys with no card ack,
 	// answer $FFFF with DTACK. The Slot Manager reads the $FF "format byte"
 	// as slot-empty and moves on (TG68 BERR frames are not handler-

@@ -1,0 +1,3 @@
+source MacIIvx.qsf
+set_global_assignment -name VERILOG_MACRO "IIVI_JMFB=1"
+set_global_assignment -name QIP_FILE rtl/nubus/jmfb/jmfb.qip

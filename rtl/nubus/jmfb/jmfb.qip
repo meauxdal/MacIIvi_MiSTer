@@ -1,0 +1,7 @@
+# Bender's MacIIfx_MiSTer 2cb13113, GPL-3.0-or-later (rtl/cpu/mc68030/LICENSE).
+# Package subset, original arbiter, card with optional external ROM loading.
+foreach source {iifx_pkg.sv iifx_ddram_arb.sv nubus_jmfb_824.sv} {
+    set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) $source]
+}
+set_global_assignment -name SYSTEMVERILOG_FILE [file join $::quartus(qip_path) .. iivi_jmfb.sv]
+set_global_assignment -name SDC_FILE [file join $::quartus(qip_path) jmfb.sdc]
