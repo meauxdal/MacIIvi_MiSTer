@@ -18,6 +18,9 @@
 // bus still runs at 16 MHz, as VASP's does, so an adapter runs each cycle
 // again in the board's time and holds the CPU until it is done.
 //
+// DUAL=1, both: turbo picks the Performa 600 and changes only in reset. The
+// clocks come from iivi_cpu_clocks.sv, which follows the board's phases.
+//
 // FPU=1, the IIvx: the SE/30's 68882 as coprocessor 1, on the CPU's own pins
 // and at its clock. Its cycles never reach the board.
 
@@ -28,6 +31,7 @@
 
 module mc68030_iivi #(
 	parameter FAST = 0,
+	parameter DUAL = 0,
 	parameter FPU  = 0,
 	parameter L2   = 0
 ) (
@@ -35,6 +39,7 @@ module mc68030_iivi #(
 	input  wire        clk_cpu,
 	input  wire        clk_bus,
 	input  wire        reset,
+	input  wire        turbo,      // DUAL only
 	input  wire        phi1,
 	input  wire        phi2,
 	output wire        phi2_due,
@@ -79,7 +84,7 @@ module mc68030_iivi #(
 	// ------------------------------------------------------------------
 	// Clock phase
 	// ------------------------------------------------------------------
-	generate if (FAST) begin : g_phase
+	generate if (FAST || DUAL) begin : g_phase
 		assign phi2_due = phi2;   // any phase will do
 	end else begin : g_phase
 		logic cpu_tog, cpu_tog_d;
@@ -271,7 +276,7 @@ module mc68030_iivi #(
 	// ------------------------------------------------------------------
 	// CPU pins to board bus
 	// ------------------------------------------------------------------
-	generate if (FAST) begin : g_bus
+	generate if (FAST || DUAL) begin : g_bus
 		// OCS marks an operand's first bus cycle, one clk_bus before AS.
 		logic long_c;
 		initial long_c = 1'b0;
@@ -291,7 +296,8 @@ module mc68030_iivi #(
 		wire         l2_hit;
 		wire [31:0]  l2_data;
 		wire         wide_ack;
-		wire         request = !cpu_as_n && !old && !cpu_fpu && !l2_hit;
+		wire         adapt = !DUAL || turbo;
+		wire         request = adapt && !cpu_as_n && !old && !cpu_fpu && !l2_hit;
 
 		if (L2) begin : g_l2
 			logic [2:0] age = 0;
@@ -390,19 +396,43 @@ module mc68030_iivi #(
 			end
 		end
 
-		assign addr         = a_q;
-		assign fc           = fc_q;
-		assign siz          = siz_q;
-		assign rw_n         = rw_q;
-		assign as_n         = as_q;
-		assign board_do     = do_q;
-		assign longword     = long_q;
-		assign bus_di       = l2_hit ? l2_data : wide_q ? din32 : {din_q, din_q};
-		assign bus_dsack0_n = ~(l2_hit || (wide_ack && wide_q));
-		assign bus_dsack1_n = ~(l2_hit || (wide_q ? wide_ack : ack_q));
-		assign cpu_berr_n   = ~berr_q;
-		assign cpu_avec_n   = ~avec_q;
-		assign cpu_ciin_n   = l2_hit || cache_q;
+		if (DUAL) begin : g_dual
+			// The IIvi's direct bus. These paths have a whole clk, because
+			// clk_bus then has only the edges it shares with clk. MacIIvi.sdc
+			// finds them by the two kept names, so everything between the CPU
+			// and the board in this mode must go through them.
+			(* keep *) wire [73:0] direct_out;
+			(* keep *) wire [36:0] direct_in;
+			assign direct_out = {long_c, cpu_as_n | no_device | cpu_fpu,
+			                     cpu_rw_n, cpu_siz, cpu_fc, cpu_a, cpu_do,
+			                     no_device && !cpu_as_n, cpu_iack && !cpu_as_n};
+			assign direct_in  = {cacheable, ~direct_out[0],
+			                     ~(berr || direct_out[1]),
+			                     ~ready, ~(ready && wide),
+			                     wide ? din32 : {din, din}};
+
+			assign {longword, as_n, rw_n, siz, fc, addr, board_do} = turbo ?
+				{long_q, as_q, rw_q, siz_q, fc_q, a_q, do_q} : direct_out[73:2];
+			assign {cpu_ciin_n, cpu_avec_n, cpu_berr_n,
+			        bus_dsack1_n, bus_dsack0_n, bus_di} = turbo ?
+				{cache_q, ~avec_q, ~berr_q,
+				 ~(wide_q ? wide_ack : ack_q), ~(wide_ack && wide_q),
+				 wide_q ? din32 : {din_q, din_q}} : direct_in;
+		end else begin : g_adapter
+			assign addr         = a_q;
+			assign fc           = fc_q;
+			assign siz          = siz_q;
+			assign rw_n         = rw_q;
+			assign as_n         = as_q;
+			assign board_do     = do_q;
+			assign longword     = long_q;
+			assign bus_di       = l2_hit ? l2_data : wide_q ? din32 : {din_q, din_q};
+			assign bus_dsack0_n = ~(l2_hit || (wide_ack && wide_q));
+			assign bus_dsack1_n = ~(l2_hit || (wide_q ? wide_ack : ack_q));
+			assign cpu_berr_n   = ~berr_q;
+			assign cpu_avec_n   = ~avec_q;
+			assign cpu_ciin_n   = l2_hit || cache_q;
+		end
 	end else begin : g_bus
 		// OCS marks an operand's first bus cycle, one clk before AS.
 		logic long_q;

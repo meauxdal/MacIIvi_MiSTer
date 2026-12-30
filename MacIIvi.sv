@@ -106,6 +106,8 @@ module emu
 		"-Mac IIvx;",
 `elsif IIVI_CPU32      // MacPerforma600.qpf
 		"-Macintosh Performa 600;",
+`elsif IIVI_MODEL_SELECT   // MacIIvi_Models.qpf
+		"O[1],Model,Mac IIvi,Performa 600;",
 `else
 		"-Mac IIvi;",
 `endif
@@ -310,9 +312,14 @@ module emu
 	// n_reset is held. Aspect ratio and scale stay live on status.
 	reg [31:0] cfg = 0;
 	always @(posedge clk_sys) if (~n_reset) cfg <= status[31:0];
-	// Bit 1 is retired. Settings that wait for reset: memory (4:2), monitor (10),
-	// CD-ROM drive (18) and the Audio page (31:26, 24:22).
+	// Settings that wait for reset: model (1), memory (4:2), monitor (10),
+	// CD-ROM drive (18) and the Audio page (31:26, 24:22). Projects with a
+	// fixed model ignore bit 1.
+`ifdef IIVI_MODEL_SELECT
+	localparam [31:0] CFG_MASK = 32'hFDC4041E;
+`else
 	localparam [31:0] CFG_MASK = 32'hFDC4041C;
+`endif
 	wire osd_pending = |((status[31:0] ^ cfg) & CFG_MASK) | pram_mount_deferred;
 
 	// menumask: bit 0 = changes pending; bits 1-3 hide MT32-pi options that do
@@ -329,6 +336,9 @@ module emu
 	localparam [1:0] status_machine = 2'd2;
 `elsif IIVI_CPU32
 	localparam [1:0] status_machine = 2'd1;
+`elsif IIVI_MODEL_SELECT
+	reg model_p600 = 1'b0;   // sets the box ID and the CPU speed together
+	wire [1:0] status_machine = {1'b0, model_p600};
 `else
 	localparam [1:0] status_machine = 2'd0;
 `endif
@@ -1578,10 +1588,27 @@ module emu
 	// Bender's 68030 (rtl/cpu/mc68030). The IIvi runs it on clk_cpu, half of
 	// clk_sys; the Performa 600 and the IIvx run it on clk_sys. The IIvx adds
 	// the SE/30's 68882 (rtl/fpu).
+`ifdef IIVI_MODEL_SELECT
+	// The model changes only while the CPU is in reset.
+	always @(posedge clk_sys)
+		if (!n_reset && !_cpuReset) model_p600 <= cfg[1];
+
+	wire cpu_clk, cpu_clk_bus;
+	iivi_cpu_clocks cpu_clocks (
+		.clk_mem ( clk_mem ),
+		.clk_sys ( clk_sys ),
+		.fast    ( model_p600 ),
+		.phi1    ( cpu_en_p ),
+		.clk_cpu ( cpu_clk ),
+		.clk_bus ( cpu_clk_bus )
+	);
+`endif
 `ifdef IIVI_IIVX
 	mc68030_iivi #(.FAST(1), .FPU(1), .L2(1)) cpu030 (
 `elsif IIVI_CPU32
 	mc68030_iivi #(.FAST(1)) cpu030 (
+`elsif IIVI_MODEL_SELECT
+	mc68030_iivi #(.DUAL(1)) cpu030 (
 `else
 	mc68030_iivi cpu030 (
 `endif
@@ -1589,11 +1616,15 @@ module emu
 `ifdef IIVI_CPU32
 		.clk_cpu    ( clk_sys ),
 		.clk_bus    ( clk_mem ),
+`elsif IIVI_MODEL_SELECT
+		.clk_cpu    ( cpu_clk ),
+		.clk_bus    ( cpu_clk_bus ),
 `else
 		.clk_cpu    ( clk_cpu ),
 		.clk_bus    ( clk_sys ),
 `endif
 		.reset      ( !_cpuReset ),
+		.turbo      ( status_machine[0] ),
 		.phi1       ( cpu_en_p ),
 		.phi2       ( cpu_en_n ),
 		.phi2_due   ( cpu_phi2_due ),

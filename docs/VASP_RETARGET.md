@@ -175,7 +175,8 @@ table at $4084AB4A (disassembly-verified):
 | 6 ($A55A2016) | $26 | Macintosh IIvi (44) |
 
 The stock ROM adds 6 to BoxFlag at $40816AEC to get the Gestalt machine
-type. Each Quartus project fixes the box ID and CPU speed.
+type. Each Quartus project fixes the box ID and CPU speed, except
+`MacIIvi_Models.qpf`, where status[1] selects both on reset.
 
 ## What carries over UNCHANGED
 

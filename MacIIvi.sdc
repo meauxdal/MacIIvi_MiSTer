@@ -64,6 +64,38 @@ if {[get_collection_size $cpu_new] > 0} {
 }
 
 # ----------------------------------------------------------------------------
+# The IIvi's direct bus in a build with both models (IIVI_MODEL_SELECT).
+# ----------------------------------------------------------------------------
+# The CPU's clocks are clk_mem and clk_sys through clock gates, so they are
+# timed at the Performa 600's rates, and every IIvi edge is one of those edges.
+# With the IIvi selected clk_bus has only the clk_mem edges shared with clk_sys,
+# so its paths to and from clk_sys, and through the board back to the CPU, have
+# a whole clk_sys period, as in MacIIvi.qpf. With the Performa 600 selected the
+# direct bus carries nothing. Paths that end in clk_mem outside the CPU (SDRAM)
+# or start there keep one clk_mem period.
+set direct_out [get_nets -nowarn {emu|cpu030|*direct_out[*]}]
+set direct_in  [get_nets -nowarn {emu|cpu030|*direct_in[*]}]
+if {[get_collection_size [get_keepers -nowarn {*iivi_cpu_clocks:cpu_clocks|*}]] > 0} {
+	if {[get_collection_size $direct_out] == 0 || [get_collection_size $direct_in] == 0} {
+		post_message -type critical_warning "MacIIvi.sdc: direct bus nets not found; the IIvi's bus is timed at half its period"
+	} else {
+		post_message -type info "MacIIvi.sdc: direct bus nets: [get_collection_size $direct_out] out, [get_collection_size $direct_in] in"
+		set ck_mem [get_clocks {emu|pll|pll_inst|altera_pll_i|general[0].gpll~PLL_OUTPUT_COUNTER|divclk}]
+		set ck_sys [get_clocks {emu|pll|pll_inst|altera_pll_i|general[1].gpll~PLL_OUTPUT_COUNTER|divclk}]
+		# CPU to the board
+		set_multicycle_path -setup -start 2 -from $ck_mem -through $direct_out -to $ck_sys
+		set_multicycle_path -hold  -start 1 -from $ck_mem -through $direct_out -to $ck_sys
+		# Board to the CPU
+		set_multicycle_path -setup -end 2 -from $ck_sys -through $direct_in -to $ck_mem
+		set_multicycle_path -hold  -end 1 -from $ck_sys -through $direct_in -to $ck_mem
+		# CPU through the board's decoder to the CPU
+		set cpu_regs [get_keepers {*mc68030_iivi:cpu030|*}]
+		set_multicycle_path -setup -end 2 -from $cpu_regs -through $direct_in -to $ck_mem
+		set_multicycle_path -hold  -end 1 -from $cpu_regs -through $direct_in -to $ck_mem
+	}
+}
+
+# ----------------------------------------------------------------------------
 # The IIvx's 68882 (rtl/fpu): two clk_mem periods for its datapath.
 # ----------------------------------------------------------------------------
 # As in MacIIci.sdc. The FPU clock is every second clk_mem edge and its

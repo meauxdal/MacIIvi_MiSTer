@@ -34,6 +34,10 @@ The floppy drive accepts raw, DiskCopy 4.2 and MOOF images. Settings, mounted di
 
 Open the matching Quartus project above. Successful builds write their RBFs to `output_files/`. The [whole-core SDRAM bench](verilator/top_bench/build.sh) and [IIvx FPU tests](verilator/fpu_bench/run.sh) run under Verilator.
 
+### Experimental model switch
+
+[MacIIvi_Models.qpf](MacIIvi_Models.qpf) puts the IIvi and Performa 600 in one core, `MacIIvi`, with a **Model** option that takes effect on **Apply and reset**. It changes the machine ID, CPU clock and bus interface together. It has run only in simulation. The separate projects remain the references for speed and timing.
+
 ### Experimental Apple 8*24
 
 [IIvi JMFB](MacIIvi_JMFB.qpf) and [IIvx JMFB](MacIIvx_JMFB.qpf) use [Bender's IIfx card and DDR3 arbiter](https://github.com/bender65816/MacIIfx_MiSTer/tree/2cb13113496f897ad7be5c3d219c38719ce0be02) ([GPL-3.0-or-later](rtl/cpu/mc68030/LICENSE)). They use the same three ROM files and monitor settings as the standard projects. Millions is experimental at 640x480 and 512x384. The standard projects retain SDRAM video.

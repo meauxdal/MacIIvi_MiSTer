@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # Build the whole core with the real SDRAM controller. From WSL:
-#   verilator/top_bench/build.sh <build dir> [old] [irq] [verilator options]
+#   verilator/top_bench/build.sh <build dir> [old] [irq|noegret] [verilator options]
 # Then, from the repo root:
 #   <build dir>/Vtb_top +frames=600 +shot=100 +out=<dir> [+fill=<seed>] [+rom=<file>]
 # old builds the TG68K CPU. +define+IIVI_CPU32=1 builds the Performa 600, with
-# +define+IIVI_IIVX=1 the IIvx. +fill starts the SDRAM with random data.
+# +define+IIVI_IIVX=1 the IIvx. +define+IIVI_MODEL_SELECT=1 builds both models;
+# +status=2 runs the Performa 600. +fill starts the SDRAM with random data.
 set -eu
 dir=$(realpath -m "$1"); shift
 cd "$(dirname "$0")/../.."
-cpu="+define+IIVI_MC68030=1 $(ls rtl/cpu/mc68030/*.sv | grep -v _pkg) rtl/cpu/mc68030_top_trace.sv rtl/cpu/mc68030_iivi.sv rtl/cpu/iivx_cache.sv $(ls rtl/fpu/*.v)"
+cpu="+define+IIVI_MC68030=1 $(ls rtl/cpu/mc68030/*.sv | grep -v _pkg) rtl/cpu/mc68030_top_trace.sv rtl/cpu/mc68030_iivi.sv rtl/cpu/iivi_cpu_clocks.sv rtl/cpu/iivx_cache.sv $(ls rtl/fpu/*.v)"
 if [ "${1:-}" = old ]; then
 	shift
 	cpu="rtl/tg68k/TG68KdotC_Kernel.v rtl/tg68k/TG68K_Cache_030.v rtl/tg68k/tg68k.v"
@@ -19,6 +20,10 @@ egret=+define+USE_EGRET_CPU=1
 if [ "${1:-}" = irq ]; then
 	shift
 	egret=+define+IRQ_SWEEP=1
+# noegret: only the reset timer holds the CPU, for eight frames.
+elif [ "${1:-}" = noegret ]; then
+	shift
+	egret=
 fi
 mkdir -p "$dir"
 echo '`define BUILD_DATE "bench"' > "$dir/build_id.v"

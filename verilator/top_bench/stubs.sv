@@ -51,7 +51,8 @@ module altddio_out #(
 endmodule
 
 // Loads the three boot ROMs, then reports no PRAM image. boot0 is already in
-// the SDRAM model; only its first words come this way.
+// the SDRAM model; only its first words come this way. +status=<hex> sets the
+// options, and +then=<hex> +at=<clk> changes them later with Apply and reset.
 module hps_io #(
 	parameter CONF_STR = "", WIDE = 0, VDNUM = 1
 ) (
@@ -67,7 +68,7 @@ module hps_io #(
 	input [5:0] sd_blk_cnt [VDNUM],
 	output reg ioctl_download, output reg [15:0] ioctl_index,
 	output reg ioctl_wr, output reg [26:0] ioctl_addr,
-	output reg [15:0] ioctl_dout, input ioctl_wait,
+	output reg [15:0] ioctl_dout, input ioctl_wait, new_vmode,
 	output [32:0] TIMESTAMP, output [10:0] ps2_key,
 	input [2:0] ps2_kbd_led_use, ps2_kbd_led_status,
 	output [24:0] ps2_mouse, output [7:0] uart_mode
@@ -79,6 +80,15 @@ module hps_io #(
 	reg [7:0] rom [0:32767];
 	integer fd, got, stage = 0, wait_n = 4000, last = 0;
 	reg [127:0] cfg;
+	reg [127:0] later;
+	integer clks = 0, at = 0;
+	initial if (!$value$plusargs("then=%h", later) || !$value$plusargs("at=%d", at)) at = 0;
+	always @(posedge clk_sys) if (at != 0) begin
+		clks <= clks + 1;
+		if (clks == at) status <= later;
+		if (clks == at + 1000) status[0] <= 1;
+		if (clks == at + 2000) status[0] <= 0;
+	end
 	initial begin
 		status = 0;
 		if ($value$plusargs("status=%h", cfg)) status = cfg;
