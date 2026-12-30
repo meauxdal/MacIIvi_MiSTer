@@ -98,9 +98,9 @@ module emu
 `endif
 `endif
 		"-;",
-		"SC0,IMGVHDHDA,HDD (SCSI ID 0);",
-		"SC1,IMGVHDHDA,HDD (SCSI ID 1);",
-		"SC4,ISOTO*CUEBINCHD,CD-ROM (SCSI ID 3);",
+		"SC0,IMGVHDHDA,HDD 0;",
+		"SC1,IMGVHDHDA,HDD 1;",
+		"SC4,ISOTO*CUEBINCHD,CD;",
 		"-;",
 `ifdef IIVI_IIVX       // MacIIvx.qpf
 		"-Mac IIvx;",
@@ -132,11 +132,12 @@ module emu
 `endif
 		"P2,Input;",
 		"P2-;",
+		"P2O[33:32],Mouse speed,Normal,/2,/4,/8;",
 		"P2O[14],Swap Alt/Win keys,No,Yes;",
 
 		"P3,Advanced;",
 		"P3-;",
-		"P3SC2,NVR,PRAM image;",
+		"P3SC2,NVR,PRAM;",
 		"P3R[6],Clear PRAM and reset;",
 		"P3R[5],Interrupt (NMI);",
 		"P3-;",
@@ -292,7 +293,7 @@ module emu
 `endif
 
 	// the status register is controlled by the on screen display (OSD)
-	wire [31:0] status;
+	wire [127:0] status;
 	wire  [1:0] buttons;
 
 	// Fitted SDRAM module, reported by Main (menu core probes it once and Main
@@ -308,11 +309,11 @@ module emu
 	// Saved configs still apply on first load: the HPS delivers status while
 	// n_reset is held. Aspect ratio and scale stay live on status.
 	reg [31:0] cfg = 0;
-	always @(posedge clk_sys) if (~n_reset) cfg <= status;
+	always @(posedge clk_sys) if (~n_reset) cfg <= status[31:0];
 	// Bit 1 is retired. Settings that wait for reset: memory (4:2), monitor (10),
 	// CD-ROM drive (18) and the Audio page (31:26, 24:22).
 	localparam [31:0] CFG_MASK = 32'hFDC4041C;
-	wire osd_pending = |((status ^ cfg) & CFG_MASK) | pram_mount_deferred;
+	wire osd_pending = |((status[31:0] ^ cfg) & CFG_MASK) | pram_mount_deferred;
 
 	// menumask: bit 0 = changes pending; bits 1-3 hide MT32-pi options that do
 	// not apply; bit 4 = module >=64MB gates the 8/20/36/48 vs 8/20 Memory
@@ -415,7 +416,11 @@ module emu
 	wire [10:0] ps2_key_m = {ps2_key[10:9], !status[14] ? key_sc :
 	                         key_sc == 9'h011 ? 9'h11F : key_sc == 9'h111 ? 9'h127 :
 	                         key_sc == 9'h11F ? 9'h011 : key_sc == 9'h127 ? 9'h111 : key_sc};
-	wire [24:0] ps2_mouse;
+	wire [24:0] ps2_mouse, ps2_mouse_scaled;
+	se30_mouse_speed mouse_speed (
+		.clk(clk_sys), .speed(status[33:32]),
+		.ps2_in(ps2_mouse), .ps2_out(ps2_mouse_scaled)
+	);
 	wire        capslock;
 
 	wire [26:0] ioctl_addr;
@@ -2510,7 +2515,7 @@ module emu
 		// peripherals
 		.ps2_key(ps2_key_m),
 		.capslock(capslock),
-		.ps2_mouse(ps2_mouse),
+		.ps2_mouse(ps2_mouse_scaled),
 		// serial uart
 		.serialIn(serialIn),
 		.serialOut(serialOut),

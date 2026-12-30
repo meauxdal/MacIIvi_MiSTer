@@ -78,10 +78,10 @@ module hps_io #(
 
 	reg [7:0] rom [0:32767];
 	integer fd, got, stage = 0, wait_n = 4000, last = 0;
-	integer cfg;
+	reg [127:0] cfg;
 	initial begin
 		status = 0;
-		if ($value$plusargs("status=%h", cfg)) status[31:0] = cfg;
+		if ($value$plusargs("status=%h", cfg)) status = cfg;
 		{sd_ack, img_mounted, ioctl_download, ioctl_wr, ioctl_index} = 0;
 		ioctl_addr = 0;
 	end
