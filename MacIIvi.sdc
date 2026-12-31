@@ -85,13 +85,12 @@ if {[get_collection_size [get_keepers -nowarn {*iivi_cpu_clocks:cpu_clocks|*}]] 
 		# CPU to the board
 		set_multicycle_path -setup -start 2 -from $ck_mem -through $direct_out -to $ck_sys
 		set_multicycle_path -hold  -start 1 -from $ck_mem -through $direct_out -to $ck_sys
-		# Board to the CPU
-		set_multicycle_path -setup -end 2 -from $ck_sys -through $direct_in -to $ck_mem
-		set_multicycle_path -hold  -end 1 -from $ck_sys -through $direct_in -to $ck_mem
-		# Limit decoder round trips to the BIU. A clock-wide target
-		# also shifts the hold edge on single-cycle SDRAM paths.
+		# Limit both returns to the BIU. A clock-wide target shifts
+		# the hold edge on single-cycle SDRAM paths.
 		set cpu_regs [get_keepers {*mc68030_iivi:cpu030|*}]
 		set biu_regs [get_keepers {*mc68030_iivi:cpu030|*u_cache_biu|*}]
+		set_multicycle_path -setup -end 2 -from $ck_sys -through $direct_in -to $biu_regs
+		set_multicycle_path -hold  -end 1 -from $ck_sys -through $direct_in -to $biu_regs
 		set_multicycle_path -setup -end 2 -from $cpu_regs -through $direct_in -to $biu_regs
 		set_multicycle_path -hold  -end 1 -from $cpu_regs -through $direct_in -to $biu_regs
 	}

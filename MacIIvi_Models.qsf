@@ -1,6 +1,7 @@
 # Trial: IIvi and Performa 600 in one core, chosen in the menu. MacIIvi.qpf and
 # MacPerforma600.qpf stay as the references for it.
 source MacIIvi.qsf
+set_global_assignment -name TIMEQUEST_MULTICORNER_ANALYSIS ON
 set_global_assignment -name TOP_LEVEL_ENTITY sys_top
 set_global_assignment -name VERILOG_MACRO "IIVI_MODEL_SELECT=1"
 
