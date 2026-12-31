@@ -141,6 +141,7 @@ module emu
 		"P3-;",
 		"P3SC2,NVR,PRAM;",
 		"P3R[6],Clear PRAM and reset;",
+		"P3-;",
 		"P3R[5],Interrupt (NMI);",
 		"P3-;",
 		"P3O[18],CD-ROM drive,Enabled,Disabled;",
